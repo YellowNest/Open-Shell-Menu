@@ -1,6 +1,6 @@
 $ErrorActionPreference='Stop'
 $state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@()}
-$roots=@('Z:\','\\host.lan\Shared\')
+$roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
     $state.Stage=$stage
@@ -10,10 +10,12 @@ function Publish([string]$stage,[bool]$terminal=$false) {
     Set-Content C:\OEM\issue2365-report.json $json -Encoding UTF8
     foreach($root in $roots) {
         try {
-            if(Test-Path $trace){Copy-Item $trace ($root+'issue2365-trace.log') -Force}
-            Set-Content ($root+'issue2365-report.json') $json -Encoding UTF8
-            break
-        } catch {}
+            Set-Content ($root+'issue2365-report.json') $json -Encoding UTF8 -ErrorAction Stop
+            if(Test-Path $trace){Copy-Item $trace ($root+'issue2365-trace.log') -Force -ErrorAction SilentlyContinue}
+            return
+        } catch {
+            Add-Content C:\OEM\issue2365-share-errors.log $_.Exception.Message
+        }
     }
 }
 function Require([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
@@ -24,7 +26,9 @@ function Snapshot($window,[string]$label) {
         param($child,$data)
         $name=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($child,$name,256)
-        $children.Add(@{Class=$name.ToString();Handle=$child.ToInt64();Visible=[BandProbe]::IsWindowVisible($child)})
+        $rect=New-Object 'BandProbe+Rect'
+        [void][BandProbe]::GetWindowRect($child,[ref]$rect)
+        $children.Add(@{Class=$name.ToString();Handle=$child.ToInt64();Parent=[BandProbe]::GetParent($child).ToInt64();Visible=[BandProbe]::IsWindowVisible($child);Left=$rect.Left;Top=$rect.Top;Right=$rect.Right;Bottom=$rect.Bottom})
         return $true
     }
     [void][BandProbe]::EnumChildWindows($h,$cb,[IntPtr]::Zero)
@@ -51,6 +55,8 @@ function WaitFolder($shell,[string]$path) {
 }
 try {
     Publish 'WAIT_DESKTOP'
+    $state.ScriptSession=(Get-Process -Id $PID).SessionId
+    Require ($state.ScriptSession -ne 0) 'Guest script is running outside the interactive desktop'
     Add-Type -TypeDefinition @'
 using System;
 using System.Text;
@@ -60,6 +66,9 @@ public static class BandProbe {
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,StringBuilder name,int size);
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd,EnumProc callback,IntPtr data);
+    [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
+    [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
 }
@@ -74,7 +83,10 @@ public static class BandProbe {
     }
     Require ($taskbar -ne [IntPtr]::Zero -and [BandProbe]::IsWindowVisible($taskbar)) 'Taskbar unavailable'
     $source=$null
-    foreach($root in $roots){if(Test-Path ($root+'setup.exe')){$source=$root;break}}
+    for($i=0;$i -lt 60 -and -not $source;$i++){
+        foreach($root in $roots){if(Test-Path ($root+'setup.exe')){$source=$root;break}}
+        if(-not $source){Start-Sleep -Seconds 2}
+    }
     Require ([bool]$source) 'Installer unavailable'
     Copy-Item ($source+'setup.exe') C:\OEM\setup.exe -Force
     $state.InstallerSHA256=(Get-FileHash C:\OEM\setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -92,6 +104,14 @@ public static class BandProbe {
     $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
     if(Test-Path $settings){Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue}
     $since=Get-Date
+    Publish 'RESTARTING_EXPLORER'
+    $sessionId=(Get-Process -Id $PID).SessionId
+    Get-Process explorer -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $sessionId} | Stop-Process -Force
+    Start-Process explorer.exe
+    for($i=0;$i -lt 40;$i++){
+        if([BandProbe]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero){break}
+        Start-Sleep -Seconds 2
+    }
     Publish 'OPENING_EXPLORER'
     $shell=New-Object -ComObject Shell.Application
     foreach($folder in @('C:\Windows','C:\Users')){
