@@ -1,0 +1,41 @@
+name: Issue 2365 Host Evidence Build
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - research/issue-2365-host-evidence
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - uses: actions/upload-artifact@v7
+        with:
+          name: issue2365-host-evidence-setup
+          path: Src/Setup/Final/OpenShellSetup*.exe
+          if-no-files-found: error
+          retention-days: 7
+

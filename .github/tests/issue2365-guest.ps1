@@ -39,7 +39,14 @@ function Snapshot($window,[string]$label) {
     try {$moduleNames=@((Get-Process -Id $procId).Modules|Where-Object {$_.ModuleName -like '*ClassicExplorer*'}|ForEach-Object ModuleName)}
     catch {$moduleError=$_.Exception.Message}
     $list=@($children.ToArray())
-    $state.Snapshots+=@{Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});Children=$list}
+    $observedHandles=@()
+    foreach($line in @(Get-Content $trace -ErrorAction SilentlyContinue)){
+        if($line -match ('^pid='+$procId+' tid=\d+ Band (?:GetWindow|GetBandInfo|ShowDW show|ShowDW hide|window created) hr=0x[0-9A-Fa-f]+ hwnd=([0-9A-Fa-f]+) ')){
+            $observedHandles+=[Convert]::ToInt64($Matches[1],16)
+        }
+    }
+    $toolbars=@($list|Where-Object {$_.Class -eq 'ToolbarWindow32' -and $_.Handle -ne 0 -and $observedHandles -contains $_.Handle})
+    $state.Snapshots+=@{Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
 }
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
@@ -134,9 +141,10 @@ public static class BandProbe {
     }
     $state.Trace=@(Get-Content $trace -ErrorAction Stop)
     $state.CrashEvents=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1002;StartTime=$since} -ErrorAction SilentlyContinue|Where-Object {$_.Message -match 'explorer.exe'}|ForEach-Object Message)
-    $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.BandWindows}|Where-Object {$_.Visible}).Count
+    $state.VisibleBandWrappers=@($state.Snapshots|ForEach-Object {$_.BandWindows}|Where-Object {$_.Visible}).Count
+    $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
-    $state.Observation=if($state.VisibleBands -gt 0){'BAND_VISIBLE'}else{'BAND_NOT_VISIBLE'}
+    $state.Observation=if($state.VisibleBands -gt 0){'BAND_VISIBLE'}elseif(@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}).Count -gt 0){'BAND_FOUND_NOT_VISIBLE'}else{'BAND_VISIBILITY_UNCONFIRMED'}
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message

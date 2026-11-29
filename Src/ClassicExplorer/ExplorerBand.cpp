@@ -2252,6 +2252,7 @@ LRESULT CALLBACK CExplorerBand::ParentSubclassProc( HWND hWnd, UINT uMsg, WPARAM
 // IDeskBand
 STDMETHODIMP CExplorerBand::GetBandInfo( DWORD dwBandID, DWORD dwViewMode, DESKBANDINFO* pdbi )
 {
+	ExplorerBandProbe("Band GetBandInfo",S_OK,m_BandWindow.GetToolbar());
 	// initializes the band
 	if (!m_bSubclassedRebar)
 	{
@@ -2330,6 +2331,7 @@ STDMETHODIMP CExplorerBand::GetWindow( HWND* phwnd )
 	if (!phwnd)
 		return E_INVALIDARG;
 	*phwnd=m_BandWindow.GetToolbar();
+	ExplorerBandProbe("Band GetWindow",S_OK,*phwnd);
 	return S_OK;
 }
 
@@ -2382,6 +2384,7 @@ STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 	}
 	else
 		ShowWindow(m_BandWindow.GetToolbar(),fShow?SW_SHOW:SW_HIDE);
+	ExplorerBandProbe(fShow?"Band ShowDW show":"Band ShowDW hide",S_OK,m_BandWindow.GetToolbar());
 	return S_OK;
 }
 
@@ -2440,7 +2443,7 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 			ExplorerBandProbe("Band Create failed",E_FAIL);
 			return E_FAIL;
 		}
-		ExplorerBandProbe("Band window created");
+		ExplorerBandProbe("Band window created",S_OK,m_BandWindow.GetToolbar());
 
 		CComQIPtr<IServiceProvider> pProvider=pUnkSite;
 
