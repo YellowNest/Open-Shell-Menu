@@ -14,6 +14,8 @@
 #include <shdispid.h>
 
 
+class CBandWindow;
+
 // CExplorerBHO
 
 class ATL_NO_VTABLE CExplorerBHO :
@@ -131,7 +133,14 @@ private:
 	CComPtr<IInternetSecurityManager> m_pSecurityManager;
 	std::map<unsigned int,HICON> m_ZoneIconCache;
 	bool m_bProbedAlternateBand=false;
+	CBandWindow *m_AlternateBand=NULL;
+	HWND m_AlternateHost=NULL, m_AlternateView=NULL;
+	RECT m_AlternateOriginal={}, m_AlternateReserved={};
+	int m_AlternateTicks=0;
 	void ProbeAlternateBand( IShellView *pView );
+	bool LayoutAlternateBand( void );
+	void ClearAlternateBand( void );
+	static LRESULT CALLBACK AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData );
 	bool m_bResetStatus;
 	bool m_bForceRefresh;
 	bool m_bNoBreadcrumbs;
