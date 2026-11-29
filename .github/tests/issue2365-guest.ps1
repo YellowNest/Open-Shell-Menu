@@ -100,7 +100,16 @@ public static class BandProbe {
     $state.RegisteredBand=Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{553891B7-A0D5-4526-BE18-D3CE461D6310}\InprocServer32'
     $state.RegisteredBHO=Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Browser Helper Objects\{449D0D6E-2412-4E61-B68F-1CB625CD9E52}'
     Require ($state.RegisteredBand -and $state.RegisteredBHO) 'Classic Explorer components not registered'
-    $state.InstallFiles=@(Get-ChildItem (Join-Path $env:ProgramFiles 'Open-Shell') -Recurse -Filter '*ClassicExplorer*.dll'|ForEach-Object @{Name=$_.Name;SHA256=(Get-FileHash $_.FullName).Hash})
+    # Resolve the installed binaries from COM registration, not the launcher environment.
+    $state.InstallFiles=@()
+    foreach($clsid in @('{553891B7-A0D5-4526-BE18-D3CE461D6310}','{449D0D6E-2412-4E61-B68F-1CB625CD9E52}')){
+        $key=Get-Item -LiteralPath ('HKLM:\SOFTWARE\Classes\CLSID\'+$clsid+'\InprocServer32')
+        $dll=[Environment]::ExpandEnvironmentVariables([string]$key.GetValue('')).Trim('"')
+        Require (-not [string]::IsNullOrWhiteSpace($dll)) "Empty InprocServer32 for $clsid"
+        Require (Test-Path -LiteralPath $dll -PathType Leaf) "Registered binary missing: $dll"
+        $state.InstallFiles+=@{CLSID=$clsid;Path=$dll;SHA256=(Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash}
+    }
+    Publish 'COMPONENTS_REGISTERED'
     $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
     if(Test-Path $settings){Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue}
     $since=Get-Date
@@ -140,6 +149,9 @@ public static class BandProbe {
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
+    $state.FailurePosition=$_.InvocationInfo.PositionMessage
+    $state.FailureStack=$_.ScriptStackTrace
+    $state.FailureId=$_.FullyQualifiedErrorId
     try{if(Test-Path $trace){$state.Trace=@(Get-Content $trace)}}catch{}
     Publish 'PROBE_FAILED' $true
     exit 1
