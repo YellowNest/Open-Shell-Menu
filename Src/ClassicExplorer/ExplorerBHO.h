@@ -130,6 +130,8 @@ private:
 	CComPtr<IInternetZoneManager> m_pZoneManager;
 	CComPtr<IInternetSecurityManager> m_pSecurityManager;
 	std::map<unsigned int,HICON> m_ZoneIconCache;
+	bool m_bProbedAlternateBand=false;
+	void ProbeAlternateBand( IShellView *pView );
 	bool m_bResetStatus;
 	bool m_bForceRefresh;
 	bool m_bNoBreadcrumbs;
