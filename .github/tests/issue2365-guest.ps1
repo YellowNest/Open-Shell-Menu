@@ -63,6 +63,8 @@ function WaitFolder($shell,[string]$path) {
 try {
     Publish 'WAIT_DESKTOP'
     $state.ScriptSession=(Get-Process -Id $PID).SessionId
+    $state.TracePath=$trace
+    $state.PowerShellVersion=$PSVersionTable.PSVersion.ToString()
     Require ($state.ScriptSession -ne 0) 'Guest script is running outside the interactive desktop'
     Add-Type -TypeDefinition @'
 using System;
@@ -104,10 +106,23 @@ public static class BandProbe {
     Require ($proc.WaitForExit(300000)) 'Installer timeout'
     $state.InstallerExit=$proc.ExitCode
     Require ($proc.ExitCode -in @(0,3010)) 'Installation failed'
-    $state.RegisteredBand=Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{553891B7-A0D5-4526-BE18-D3CE461D6310}\InprocServer32'
+    $bandKey='HKLM:\SOFTWARE\Classes\CLSID\{553891B7-A0D5-4526-BE18-D3CE461D6310}\InprocServer32'
+    $bhoKey='HKLM:\SOFTWARE\Classes\CLSID\{449D0D6E-2412-4E61-B68F-1CB625CD9E52}\InprocServer32'
+    $state.RegisteredBand=Test-Path -LiteralPath $bandKey
     $state.RegisteredBHO=Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Browser Helper Objects\{449D0D6E-2412-4E61-B68F-1CB625CD9E52}'
+    Publish 'CHECKING_COM_REGISTRATION'
     Require ($state.RegisteredBand -and $state.RegisteredBHO) 'Classic Explorer components not registered'
-    $state.InstallFiles=@(Get-ChildItem (Join-Path $env:ProgramFiles 'Open-Shell') -Recurse -Filter '*ClassicExplorer*.dll'|ForEach-Object @{Name=$_.Name;SHA256=(Get-FileHash $_.FullName).Hash})
+    $state.InstallFiles=@()
+    foreach($key in @($bandKey,$bhoKey)){
+        Require (Test-Path -LiteralPath $key) ('Missing COM server registration: '+$key)
+        $raw=(Get-Item -LiteralPath $key).GetValue('')
+        Require (-not [string]::IsNullOrWhiteSpace([string]$raw)) ('Empty COM server path: '+$key)
+        $dllPath=[Environment]::ExpandEnvironmentVariables(([string]$raw).Trim('"'))
+        Require (Test-Path -LiteralPath $dllPath -PathType Leaf) ('Registered COM server missing: '+$dllPath)
+        $hash=(Get-FileHash -LiteralPath $dllPath -Algorithm SHA256).Hash
+        $state.InstallFiles+=@{Registration=$key;Path=$dllPath;SHA256=$hash}
+    }
+    Publish 'COM_SERVERS_VERIFIED'
     $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
     if(Test-Path $settings){Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue}
     $since=Get-Date
@@ -135,6 +150,7 @@ public static class BandProbe {
             $call.HResult=('{0:X8}' -f $_.Exception.HResult)
         }
         $state.Calls+=@($call)
+        Publish 'EXPLICIT_ACTIVATION_RETURNED'
         Start-Sleep -Seconds 5
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
@@ -148,6 +164,10 @@ public static class BandProbe {
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
+    $state.FailureLine=$_.InvocationInfo.ScriptLineNumber
+    $state.FailurePosition=$_.InvocationInfo.PositionMessage
+    $state.FailureStack=$_.ScriptStackTrace
+    $state.FailureId=$_.FullyQualifiedErrorId
     try{if(Test-Path $trace){$state.Trace=@(Get-Content $trace)}}catch{}
     Publish 'PROBE_FAILED' $true
     exit 1
