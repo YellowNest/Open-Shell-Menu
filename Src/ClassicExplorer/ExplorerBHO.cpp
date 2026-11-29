@@ -16,6 +16,7 @@
 #include "FNVHash.h"
 #include "dllmain.h"
 #include "ExplorerBandProbe.h"
+#include "ExplorerBand.h"
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <Ntquery.h>
@@ -1458,6 +1459,7 @@ HRESULT STDMETHODCALLTYPE CExplorerBHO::SetSite( IUnknown *pUnkSite )
 	else
 	{
 		// unhook
+		m_bProbedAlternateBand=false;
 		GetTlsData()->bho=NULL;
 		if (m_Hook)
 			UnhookWindowsHookEx(m_Hook);
@@ -1525,6 +1527,52 @@ void CExplorerBHO::ClearComboItems( void )
 	}
 }
 
+// Diagnostic branch: test an alternative host without changing Explorer's layout.
+void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
+{
+	if (m_bProbedAlternateBand || !pView || !m_TopWindow)
+		return;
+	wchar_t path[MAX_PATH];
+	DWORD len=GetTempPathW(_countof(path),path);
+	if (!len || len>=_countof(path) || wcscat_s(path,L"OpenShell-ExplorerBand-2365.log") || GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES)
+		return;
+
+	HWND view=NULL;
+	HRESULT hr=pView->GetWindow(&view);
+	if (FAILED(hr) || !IsWindow(view))
+		return;
+
+	HWND host=NULL;
+	for (HWND hwnd=view;hwnd && hwnd!=m_TopWindow;hwnd=GetParent(hwnd))
+	{
+		wchar_t name[128];
+		if (GetClassName(hwnd,name,_countof(name)) && _wcsicmp(name,L"ShellTabWindowClass")==0)
+		{
+			host=hwnd;
+			break;
+		}
+	}
+	if (!host || GetAncestor(host,GA_ROOT)!=m_TopWindow || GetWindowThreadProcessId(host,NULL)!=GetCurrentThreadId())
+		return;
+	if (FindChildWindow(m_TopWindow,REBARCLASSNAME))
+		return;
+
+	m_bProbedAlternateBand=true;
+	ExplorerBandProbe("BHO alternate host",S_OK,host);
+	CBandWindow band;
+	band.Create(host,NULL,NULL,WS_CHILD);
+	if (!band.IsWindow())
+	{
+		ExplorerBandProbe("BHO alternate band creation",E_FAIL,host);
+		return;
+	}
+	HWND toolbar=band.GetToolbar();
+	hr=IsWindow(toolbar) && ::SendMessage(toolbar,TB_BUTTONCOUNT,0,0)>0?S_OK:E_FAIL;
+	ExplorerBandProbe("BHO alternate toolbar",hr,toolbar);
+	band.DestroyWindow();
+	band.Clear();
+}
+
 STDMETHODIMP CExplorerBHO::OnDocumentComplete( IDispatch *pDisp, VARIANT *URL )
 {
 	// this is called when the current folder changes. disable the Up button if this is the desktop folder
@@ -1555,6 +1603,7 @@ STDMETHODIMP CExplorerBHO::OnDocumentComplete( IDispatch *pDisp, VARIANT *URL )
 		m_pBrowser->QueryActiveShellView(&pView);
 		if (pView)
 		{
+			ProbeAlternateBand(pView);
 			CComQIPtr<IFolderView> pFolderView(pView);
 			if (pFolderView)
 			{

@@ -11,12 +11,27 @@ function Publish([string]$stage,[bool]$terminal=$false) {
     foreach($root in $roots) {
         try {
             Set-Content ($root+'issue2365-report.json') $json -Encoding UTF8 -ErrorAction Stop
-            if(Test-Path $trace){Copy-Item $trace ($root+'issue2365-trace.log') -Force -ErrorAction SilentlyContinue}
+            # Publish bounded trace separately after activation, not on every checkpoint.
             return
         } catch {
             Add-Content C:\OEM\issue2365-share-errors.log $_.Exception.Message
         }
     }
+}
+# Read a bounded snapshot of the append-only native trace, never a live tail.
+function ReadTrace {
+    $stream=[IO.File]::Open($trace,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+    try {
+        $length=[int][Math]::Min($stream.Length,262144)
+        $bytes=New-Object byte[] $length
+        $offset=0
+        while($offset -lt $length){
+            $n=$stream.Read($bytes,$offset,$length-$offset)
+            if($n -eq 0){break}
+            $offset+=$n
+        }
+        [Text.Encoding]::ASCII.GetString($bytes,0,$offset) -split '\r?\n' | Where-Object {$_}
+    } finally {$stream.Dispose()}
 }
 function Require([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
 function Snapshot($window,[string]$label) {
@@ -40,7 +55,7 @@ function Snapshot($window,[string]$label) {
     catch {$moduleError=$_.Exception.Message}
     $list=@($children.ToArray())
     $observedHandles=@()
-    foreach($line in @(Get-Content $trace -ErrorAction SilentlyContinue)){
+    foreach($line in @(ReadTrace)){
         if($line -match ('^pid='+$procId+' tid=\d+ Band (?:GetWindow|GetBandInfo|ShowDW show|ShowDW hide|window created) hr=0x[0-9A-Fa-f]+ hwnd=([0-9A-Fa-f]+) ')){
             $observedHandles+=[Convert]::ToInt64($Matches[1],16)
         }
@@ -158,7 +173,8 @@ public static class BandProbe {
         Publish 'AFTER_EXPLICIT_ACTIVATION'
     }
     Publish 'READING_TRACE'
-    $state.Trace=@(Get-Content -LiteralPath $trace -ErrorAction Stop)
+    $state.Trace=@(ReadTrace)
+    Publish 'TRACE_CAPTURED'
     $state.VisibleBandWrappers=@($state.Snapshots|ForEach-Object {$_.BandWindows}|Where-Object {$_.Visible}).Count
     $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
@@ -204,7 +220,7 @@ try {
     $state.FailurePosition=$_.InvocationInfo.PositionMessage
     $state.FailureStack=$_.ScriptStackTrace
     $state.FailureId=$_.FullyQualifiedErrorId
-    try{if(Test-Path $trace){$state.Trace=@(Get-Content $trace)}}catch{}
+    try{if(Test-Path $trace){$state.Trace=@(ReadTrace)}}catch{}
     Publish 'PROBE_FAILED' $true
     exit 1
 }
