@@ -14,6 +14,7 @@
 #include "SettingsParser.h"
 #include "Translations.h"
 #include "dllmain.h"
+#include "ExplorerBandProbe.h"
 #include "SettingsUIHelper.h"
 #include "FNVHash.h"
 #include <shdeprecated.h>
@@ -2387,6 +2388,7 @@ STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 // IObjectWithSite
 STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 {
+	ExplorerBandProbe(pUnkSite?"Band attach":"Band detach");
 	IObjectWithSiteImpl<CExplorerBand>::SetSite(pUnkSite);
 
 	if (m_BandWindow.IsWindow())
@@ -2420,7 +2422,10 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 			pOleWindow->GetWindow(&hWndParent);
 
 		if (!IsWindow(hWndParent))
+		{
+			ExplorerBandProbe("Band invalid parent",E_FAIL);
 			return E_FAIL;
+		}
 
 		m_TopWindow=GetAncestor(hWndParent,GA_ROOT);
 		if (!GetProp(m_TopWindow,g_LoadedSettingsAtom))
@@ -2431,7 +2436,11 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 
 		m_BandWindow.Create(hWndParent,NULL,NULL,WS_CHILD);
 		if (!m_BandWindow.IsWindow())
+		{
+			ExplorerBandProbe("Band Create failed",E_FAIL);
 			return E_FAIL;
+		}
+		ExplorerBandProbe("Band window created");
 
 		CComQIPtr<IServiceProvider> pProvider=pUnkSite;
 

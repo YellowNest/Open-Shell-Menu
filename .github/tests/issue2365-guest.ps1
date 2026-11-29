@@ -1,0 +1,126 @@
+$ErrorActionPreference='Stop'
+$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@()}
+$roots=@('Z:\','\\host.lan\Shared\')
+$trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
+function Publish([string]$stage,[bool]$terminal=$false) {
+    $state.Stage=$stage
+    $state.Terminal=$terminal
+    $state.Updated=(Get-Date).ToString('o')
+    $json=$state|ConvertTo-Json -Depth 10
+    Set-Content C:\OEM\issue2365-report.json $json -Encoding UTF8
+    foreach($root in $roots) {
+        try {
+            if(Test-Path $trace){Copy-Item $trace ($root+'issue2365-trace.log') -Force}
+            Set-Content ($root+'issue2365-report.json') $json -Encoding UTF8
+            break
+        } catch {}
+    }
+}
+function Require([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
+function Snapshot($window,[string]$label) {
+    $h=[IntPtr][long]$window.HWND
+    $children=[System.Collections.Generic.List[object]]::new()
+    $cb=[BandProbe+EnumProc]{
+        param($child,$data)
+        $name=[Text.StringBuilder]::new(256)
+        [void][BandProbe]::GetClassName($child,$name,256)
+        $children.Add(@{Class=$name.ToString();Handle=$child.ToInt64();Visible=[BandProbe]::IsWindowVisible($child)})
+        return $true
+    }
+    [void][BandProbe]::EnumChildWindows($h,$cb,[IntPtr]::Zero)
+    $procId=[uint32]0
+    [void][BandProbe]::GetWindowThreadProcessId($h,[ref]$procId)
+    $moduleNames=@()
+    $moduleError=$null
+    try {$moduleNames=@((Get-Process -Id $procId).Modules|Where-Object {$_.ModuleName -like '*ClassicExplorer*'}|ForEach-Object ModuleName)}
+    catch {$moduleError=$_.Exception.Message}
+    $list=@($children.ToArray())
+    $state.Snapshots+=@{Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});Children=$list}
+}
+function WaitFolder($shell,[string]$path) {
+    Start-Process explorer.exe ('"'+$path+'"')
+    for($i=0;$i -lt 40;$i++){
+        Start-Sleep -Seconds 2
+        foreach($w in @($shell.Windows())){
+            try {
+                if($w.Document.Folder.Self.Path -eq $path -and [long]$w.HWND -ne 0){return $w}
+            }catch{}
+        }
+    }
+    throw "Explorer did not expose folder $path through Shell.Windows"
+}
+try {
+    Publish 'WAIT_DESKTOP'
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class BandProbe {
+    public delegate bool EnumProc(IntPtr hwnd,IntPtr lParam);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls,string title);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,StringBuilder name,int size);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd,EnumProc callback,IntPtr data);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
+}
+'@
+    $reg=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $state.OS=@{ProductName=$reg.ProductName;DisplayVersion=$reg.DisplayVersion;Build=[int]$reg.CurrentBuildNumber;UBR=$reg.UBR;Edition=$reg.EditionID;Architecture=$env:PROCESSOR_ARCHITECTURE}
+    Require ($state.OS.Build -ge 22000 -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64') 'Expected Windows 11 x64'
+    for($i=0;$i -lt 90;$i++){
+        $taskbar=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
+        if($taskbar -ne [IntPtr]::Zero -and [BandProbe]::IsWindowVisible($taskbar)){break}
+        Start-Sleep -Seconds 3
+    }
+    Require ($taskbar -ne [IntPtr]::Zero -and [BandProbe]::IsWindowVisible($taskbar)) 'Taskbar unavailable'
+    $source=$null
+    foreach($root in $roots){if(Test-Path ($root+'setup.exe')){$source=$root;break}}
+    Require ([bool]$source) 'Installer unavailable'
+    Copy-Item ($source+'setup.exe') C:\OEM\setup.exe -Force
+    $state.InstallerSHA256=(Get-FileHash C:\OEM\setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    Require ($state.InstallerSHA256 -eq (Get-Content ($source+'installer.sha256') -TotalCount 1).Trim()) 'Installer SHA256 mismatch'
+    New-Item -ItemType File -Path $trace -Force|Out-Null
+    Publish 'INSTALLING'
+    $proc=Start-Process C:\OEM\setup.exe -ArgumentList '/qn NOSTART=1 REBOOT=ReallySuppress /l*v "C:\OEM\issue2365-msi.log"' -PassThru
+    Require ($proc.WaitForExit(300000)) 'Installer timeout'
+    $state.InstallerExit=$proc.ExitCode
+    Require ($proc.ExitCode -in @(0,3010)) 'Installation failed'
+    $state.RegisteredBand=Test-Path 'HKLM:\SOFTWARE\Classes\CLSID\{553891B7-A0D5-4526-BE18-D3CE461D6310}\InprocServer32'
+    $state.RegisteredBHO=Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Browser Helper Objects\{449D0D6E-2412-4E61-B68F-1CB625CD9E52}'
+    Require ($state.RegisteredBand -and $state.RegisteredBHO) 'Classic Explorer components not registered'
+    $state.InstallFiles=@(Get-ChildItem (Join-Path $env:ProgramFiles 'Open-Shell') -Recurse -Filter '*ClassicExplorer*.dll'|ForEach-Object @{Name=$_.Name;SHA256=(Get-FileHash $_.FullName).Hash})
+    $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
+    if(Test-Path $settings){Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue}
+    $since=Get-Date
+    Publish 'OPENING_EXPLORER'
+    $shell=New-Object -ComObject Shell.Application
+    foreach($folder in @('C:\Windows','C:\Users')){
+        $window=WaitFolder $shell $folder
+        Start-Sleep -Seconds 5
+        Snapshot $window ($folder+': before explicit ShowBrowserBar')
+        Publish 'BEFORE_EXPLICIT_ACTIVATION'
+        $call=[ordered]@{Folder=$folder;Succeeded=$false}
+        try{
+            $result=$window.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
+            $call.Succeeded=$true
+        }catch{
+            $call.Error=$_.Exception.Message
+            $call.HResult=('{0:X8}' -f $_.Exception.HResult)
+        }
+        $state.Calls+=@($call)
+        Start-Sleep -Seconds 5
+        Snapshot $window ($folder+': after explicit ShowBrowserBar')
+        Publish 'AFTER_EXPLICIT_ACTIVATION'
+    }
+    $state.Trace=@(Get-Content $trace -ErrorAction Stop)
+    $state.CrashEvents=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1002;StartTime=$since} -ErrorAction SilentlyContinue|Where-Object {$_.Message -match 'explorer.exe'}|ForEach-Object Message)
+    $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.BandWindows}|Where-Object {$_.Visible}).Count
+    $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
+    $state.Observation=if($state.VisibleBands -gt 0){'BAND_VISIBLE'}else{'BAND_NOT_VISIBLE'}
+    Publish 'PROBE_COMPLETE' $true
+}catch{
+    $state.Failure=$_.Exception.Message
+    try{if(Test-Path $trace){$state.Trace=@(Get-Content $trace)}}catch{}
+    Publish 'PROBE_FAILED' $true
+    exit 1
+}

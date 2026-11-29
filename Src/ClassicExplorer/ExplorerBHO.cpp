@@ -15,6 +15,7 @@
 #include "DownloadHelper.h"
 #include "FNVHash.h"
 #include "dllmain.h"
+#include "ExplorerBandProbe.h"
 #include <uxtheme.h>
 #include <dwmapi.h>
 #include <Ntquery.h>
@@ -1187,6 +1188,7 @@ static void NewVersionCallback( VersionData &data )
 
 HRESULT STDMETHODCALLTYPE CExplorerBHO::SetSite( IUnknown *pUnkSite )
 {
+	ExplorerBandProbe(pUnkSite?"BHO attach":"BHO detach");
 	IObjectWithSiteImpl<CExplorerBHO>::SetSite(pUnkSite);
 
 	if (pUnkSite)
@@ -1201,10 +1203,12 @@ HRESULT STDMETHODCALLTYPE CExplorerBHO::SetSite( IUnknown *pUnkSite )
 
 		if (pProvider)
 		{
-			pProvider->QueryService(SID_SShellBrowser,IID_IShellBrowser,(void**)&m_pBrowser);
+			HRESULT browserHr=pProvider->QueryService(SID_SShellBrowser,IID_IShellBrowser,(void**)&m_pBrowser);
+			ExplorerBandProbe("BHO IShellBrowser",browserHr);
 
 			// listen for web browser notifications. we only care about DISPID_NAVIGATECOMPLETE2 and DISPID_ONQUIT
-			pProvider->QueryService(SID_SWebBrowserApp,IID_IWebBrowser2,(void**)&m_pWebBrowser);
+			HRESULT webHr=pProvider->QueryService(SID_SWebBrowserApp,IID_IWebBrowser2,(void**)&m_pWebBrowser);
+			ExplorerBandProbe("BHO IWebBrowser2",webHr);
 			if (m_pWebBrowser)
 			{
 				if (DispEvent1::m_dwEventCookie==0xFEFEFEFE) // ATL's event cookie is 0xFEFEFEFE when the sink is not advised
@@ -1218,7 +1222,16 @@ HRESULT STDMETHODCALLTYPE CExplorerBHO::SetSite( IUnknown *pUnkSite )
 				{
 					CComVariant name(L"{553891B7-A0D5-4526-BE18-D3CE461D6310}");
 					CComVariant show(true);
-					if (GetSettingBool(L"NoInitialToolbar") || SUCCEEDED(m_pWebBrowser->ShowBrowserBar(&name,&show,NULL)))
+					bool noInitialToolbar=GetSettingBool(L"NoInitialToolbar");
+					HRESULT showHr=S_OK;
+					if (!noInitialToolbar)
+					{
+						showHr=m_pWebBrowser->ShowBrowserBar(&name,&show,NULL);
+						ExplorerBandProbe("BHO ShowBrowserBar",showHr);
+					}
+					else
+						ExplorerBandProbe("BHO NoInitialToolbar");
+					if (noInitialToolbar || SUCCEEDED(showHr))
 						regKey.SetDWORDValue(L"ShowedToolbar",1);
 				}
 			}

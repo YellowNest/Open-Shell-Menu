@@ -1,0 +1,128 @@
+name: Issue 2365 Explorer Band Diagnostics
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - research/issue-2365-explorer-band
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - uses: actions/upload-artifact@v7
+        with:
+          name: issue2365-setup
+          path: Src/Setup/Final/OpenShellSetup*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  native-win11:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/issue2365-oem-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/issue2365-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - uses: actions/download-artifact@v8
+        with:
+          name: issue2365-setup
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Run Explorer activation probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}' > "$ROOT/shared/installer.sha256"
+          sudo docker pull dockurr/windows:latest
+          PASS="$(openssl rand -hex 16)"
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION=11 -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            dockurr/windows:latest
+          for i in $(seq 1 190); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              sudo docker logs --tail 8 issue2365-win11 2>&1 || true
+            fi
+            sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -q true || break
+            sleep 15
+          done
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          for key in ('Stage','OS','RegisteredBand','RegisteredBHO','Calls','VisibleBands','TargetBuildReached','Observation','Trace','CrashEvents','Failure'):
+            print(key, r.get(key))
+          assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert len(r.get('Snapshots',[]))==4
+          assert len(r.get('Calls',[]))==2
+          assert not r.get('CrashEvents'),r.get('CrashEvents')
+          print('EXPLORER_ACTIVATION_PROBE_COMPLETE (not a fix validation)')
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker logs --tail 300 issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: issue2365-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
