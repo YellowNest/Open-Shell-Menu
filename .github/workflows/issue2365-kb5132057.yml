@@ -1,0 +1,139 @@
+name: Issue 2365 Windows 11 26H2 Updated Build
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - research/issue-2365-kb5132057
+
+jobs:
+  native-win11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 160
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/issue2365-oem-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/issue2365-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          cp .github/tests/issue2365-upgrade.ps1 "$ROOT/oem/issue2365-upgrade.ps1"
+          for GUEST_SCRIPT in "$ROOT/oem/issue2365-guest.ps1" "$ROOT/oem/issue2365-upgrade.ps1"; do
+            export GUEST_SCRIPT
+            pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          done
+      - name: Locate diagnostic installer from exact source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=46270871771
+          sha="179d5dd9a845c5eeb2545de6d1368315af9e3bdc"
+          test "$(gh api "repos/YellowNest/Open-Shell-Menu/actions/runs/$run" --jq .head_sha)" = "$sha"
+          for i in $(seq 1 210); do
+            names="$(gh api "repos/YellowNest/Open-Shell-Menu/actions/runs/$run/artifacts" --jq '.artifacts[].name')"
+            if printf '%s\n' "$names" | grep -Fxq issue2365-setup; then exit 0; fi
+            conclusion="$(gh api "repos/YellowNest/Open-Shell-Menu/actions/runs/$run" --jq .status)"
+            test "$conclusion" != completed || exit 3
+            sleep 10
+          done
+          exit 4
+      - uses: actions/download-artifact@v8
+        with:
+          name: issue2365-setup
+          repository: YellowNest/Open-Shell-Menu
+          run-id: 46270871771
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Download Microsoft servicing packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/issue2365/shared"
+          mkdir packages
+          cd packages
+          curl --fail --location --retry 4 --output windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu'
+          curl --fail --location --retry 4 --output windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1b9e8131-8078-4e85-9ddd-0610a6441e33/public/windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu'
+          curl --fail --location --retry 4 --output Windows11.0-KB5121794-x64_5e20a3cce48d6611b16bdec42b07167f5456586a.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/94520a88-858f-4832-a57d-7211f6d84a4e/public/Windows11.0-KB5121794-x64_5e20a3cce48d6611b16bdec42b07167f5456586a.msu'
+          sha1sum -c <<'HASHES'
+          953449672073f8fb99badb4cc6d5d7849b9c83e8  windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu
+          ed1098ec42ade595190d4af1134f9ea60cd242ca  windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu
+          5e20a3cce48d6611b16bdec42b07167f5456586a  Windows11.0-KB5121794-x64_5e20a3cce48d6611b16bdec42b07167f5456586a.msu
+          HASHES
+          touch ready.txt
+      - name: Run Explorer activation probe on updated 26H2
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}' > "$ROOT/shared/installer.sha256"
+          sudo docker pull dockurr/windows:latest
+          PASS="$(openssl rand -hex 16)"
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION=11 -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            dockurr/windows:latest
+          for i in $(seq 1 330); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
+              sudo docker logs --tail 8 issue2365-win11 2>&1 || true
+            fi
+            sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -q true || break
+            sleep 20
+          done
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          for key in ('Stage','OS','RegisteredBand','RegisteredBHO','Calls','VisibleBands','TargetBuildReached','Observation','Trace','CrashEvents','Failure'):
+            print(key, r.get(key))
+          assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert r.get('TargetBuildReached') is True, r.get('OS')
+          assert len(r.get('Snapshots',[]))==4
+          assert len(r.get('Calls',[]))==2
+          assert not r.get('CrashEvents'),r.get('CrashEvents')
+          print('EXPLORER_ACTIVATION_PROBE_COMPLETE (not a fix validation)')
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker logs --tail 300 issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: issue2365-kb5132057-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
