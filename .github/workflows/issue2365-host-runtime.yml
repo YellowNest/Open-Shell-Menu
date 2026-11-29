@@ -102,7 +102,7 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','VisibleBands','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','VisibleBands','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
@@ -112,6 +112,7 @@ jobs:
             print('HOST_CANDIDATES',[c for c in s['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow'))])
           assert len(r.get('Snapshots',[]))==4
           assert len(r.get('Calls',[]))==2
+          assert r.get('CrashQueryStatus')=='COMPLETE', 'Crash check incomplete: '+str(r.get('CrashQueryStatus'))
           assert not r.get('CrashEvents'),r.get('CrashEvents')
           print('EXPLORER_ACTIVATION_PROBE_COMPLETE (not a fix validation)')
           PY

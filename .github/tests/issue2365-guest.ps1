@@ -84,6 +84,8 @@ public static class BandProbe {
 '@
     $reg=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $state.OS=@{ProductName=$reg.ProductName;DisplayVersion=$reg.DisplayVersion;Build=[int]$reg.CurrentBuildNumber;UBR=$reg.UBR;Edition=$reg.EditionID;Architecture=$env:PROCESSOR_ARCHITECTURE}
+    $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
+    Publish 'OS_IDENTIFIED'
     Require ($state.OS.Build -ge 22000 -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64') 'Expected Windows 11 x64'
     for($i=0;$i -lt 90;$i++){
         $taskbar=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
@@ -141,7 +143,7 @@ public static class BandProbe {
         Start-Sleep -Seconds 5
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
-        $call=[ordered]@{Folder=$folder;Succeeded=$false}
+        $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}
         try{
             $result=$window.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
             $call.Succeeded=$true
@@ -155,12 +157,46 @@ public static class BandProbe {
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
     }
-    $state.Trace=@(Get-Content $trace -ErrorAction Stop)
-    $state.CrashEvents=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1002;StartTime=$since} -ErrorAction SilentlyContinue|Where-Object {$_.Message -match 'explorer.exe'}|ForEach-Object Message)
+    Publish 'READING_TRACE'
+    $state.Trace=@(Get-Content -LiteralPath $trace -ErrorAction Stop)
     $state.VisibleBandWrappers=@($state.Snapshots|ForEach-Object {$_.BandWindows}|Where-Object {$_.Visible}).Count
     $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
     $state.Observation=if($state.VisibleBands -gt 0){'BAND_VISIBLE'}elseif(@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}).Count -gt 0){'BAND_FOUND_NOT_VISIBLE'}else{'BAND_VISIBILITY_UNCONFIRMED'}
+    # Keep the activation result available even if event log enumeration stalls.
+    Publish 'ACTIVATION_EVIDENCE_READY'
+    $state.CrashEvents=@()
+    $state.CrashQueryStatus='NOT_COMPLETED'
+    $eventScript=@'
+$ErrorActionPreference='Stop'
+try {
+    Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1002;StartTime=[datetime]::Parse('__SINCE__')} |
+        Where-Object {$_.Message -match 'explorer.exe'} | ForEach-Object Message
+} catch {
+    if($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*'){throw}
+}
+'@
+    $eventScript=$eventScript.Replace('__SINCE__',$since.ToUniversalTime().ToString('o'))
+    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($eventScript))
+    try {
+        $eventProc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -RedirectStandardOutput C:\OEM\issue2365-events.log -RedirectStandardError C:\OEM\issue2365-events-error.log -PassThru -WindowStyle Hidden
+        if($eventProc.WaitForExit(20000)){
+            $state.CrashQueryExit=$eventProc.ExitCode
+            if($eventProc.ExitCode -eq 0){
+                $state.CrashEvents=@(Get-Content -LiteralPath C:\OEM\issue2365-events.log)
+                $state.CrashQueryStatus='COMPLETE'
+            }else{
+                $state.CrashQueryStatus='FAILED'
+                $state.CrashQueryError=@(Get-Content -LiteralPath C:\OEM\issue2365-events-error.log)
+            }
+        }else{
+            $state.CrashQueryStatus='TIMEOUT'
+            $eventProc.Kill()
+        }
+    }catch{
+        $state.CrashQueryStatus='FAILED'
+        $state.CrashQueryError=$_.Exception.Message
+    }
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
