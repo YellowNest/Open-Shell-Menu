@@ -1,1 +1,1 @@
-Re-test verified 26300.10075 using explicit foreground ownership and validated caption mouse activation; preserve all functional and crash assertions.
+Use foreground input queue handoff after caption activation failed; retain exact toolbar mouse hit and navigation assertions.

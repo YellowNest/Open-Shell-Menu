@@ -76,46 +76,24 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
-# Raise only the selected test window and, if necessary, activate its verified
-# non-client caption by real mouse input. Never click an unrelated window.
+# Transfer foreground ownership without clicking an unrelated window.
 function ActivateTestExplorer([IntPtr]$top) {
-    $record=[ordered]@{Target=$top.ToInt64();Before=[BandProbe]::GetForegroundWindow().ToInt64();Method='ALREADY_FOREGROUND';Passed=$false}
+    $record=[ordered]@{Target=$top.ToInt64();Before=[BandProbe]::GetForegroundWindow().ToInt64();Method='FOREGROUND_HANDOFF';Passed=$false}
     try {
         $cls=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($top,$cls,256)
         Require ($cls.ToString() -eq 'CabinetWClass' -and [BandProbe]::GetAncestor($top,2) -eq $top) 'Invalid Explorer activation target'
         if([BandProbe]::GetForegroundWindow() -ne $top){
-            $record.Method='SET_FOREGROUND'
+            # ALT input releases the foreground lock in the isolated interactive guest.
+            # No toolbar command is dispatched by this activation step.
+            [BandProbe]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
+            [BandProbe]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
             $record.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
             Start-Sleep -Milliseconds 500
         }
         if([BandProbe]::GetForegroundWindow() -ne $top){
-            $record.Method='RAISE_AND_CAPTION_MOUSE'
-            if([BandProbe]::IsIconic($top)){[void][BandProbe]::ShowWindow($top,9)}
-            Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,0,0,0,0,0x0013)) 'Cannot raise selected Explorer window'
-            Start-Sleep -Milliseconds 400
-            $rect=New-Object 'BandProbe+Rect'
-            Require ([BandProbe]::GetWindowRect($top,[ref]$rect)) 'Cannot obtain Explorer caption bounds'
-            $found=$false
-            foreach($offset in @(12,20,28,36,44,52)){
-                foreach($fraction in @(0.35,0.5,0.65,0.2,0.75)){
-                    $x=[int]($rect.Left+($rect.Right-$rect.Left)*$fraction)
-                    $y=$rect.Top+$offset
-                    $hit=[BandProbe]::Hit($x,$y)
-                    if($hit -eq [IntPtr]::Zero -or [BandProbe]::GetAncestor($hit,2) -ne $top){continue}
-                    if([BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
-                    Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move cursor to Explorer caption'
-                    Start-Sleep -Milliseconds 150
-                    $hit=[BandProbe]::Hit($x,$y)
-                    if([BandProbe]::GetAncestor($hit,2) -ne $top -or [BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
-                    $record.Caption=@{X=$x;Y=$y;Hit=$hit.ToInt64();NonClientHit=2}
-                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-                    $found=$true
-                    break
-                }
-                if($found){break}
-            }
+            $record.Method='THREAD_INPUT_HANDOFF'
+            $record.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
             Start-Sleep -Milliseconds 500
         }
         $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
@@ -499,6 +477,26 @@ public static class BandProbe {
         if(SendMessageTimeout(hwnd,0x84,UIntPtr.Zero,new IntPtr(packed),2,1000,out result)==IntPtr.Zero)
             return -1;
         return unchecked((long)result.ToUInt64());
+    }
+    [DllImport("user32.dll")] public static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from,uint to,bool attach);
+    [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+    public static bool ActivateWithInputQueue(IntPtr hwnd) {
+        uint pid;
+        uint self=GetCurrentThreadId();
+        uint foreground=GetWindowThreadProcessId(GetForegroundWindow(),out pid);
+        uint target=GetWindowThreadProcessId(hwnd,out pid);
+        bool f=false,t=false;
+        try {
+            if(foreground!=0 && foreground!=self) f=AttachThreadInput(self,foreground,true);
+            if(target!=0 && target!=self && target!=foreground) t=AttachThreadInput(self,target,true);
+            BringWindowToTop(hwnd);
+            return SetForegroundWindow(hwnd);
+        } finally {
+            if(t) AttachThreadInput(self,target,false);
+            if(f) AttachThreadInput(self,foreground,false);
+        }
     }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
