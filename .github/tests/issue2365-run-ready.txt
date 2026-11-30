@@ -1,1 +1,1 @@
-Isolate guest first-sign-in overlay from actual toolbar mouse input.
+Wait for normal guest first sign-in completion before Explorer restart and input tests.

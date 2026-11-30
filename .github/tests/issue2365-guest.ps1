@@ -231,6 +231,25 @@ public static class BandProbe {
         Start-Sleep -Seconds 3
     }
     Require ($taskbar -ne [IntPtr]::Zero -and [BandProbe]::IsWindowVisible($taskbar)) 'Taskbar unavailable'
+    # A visible taskbar does not establish that first sign-in has completed.
+    # Let Windows finish its own setup before restarting Explorer or injecting input.
+    Publish 'WAIT_FIRST_LOGON_COMPLETE'
+    $state.FirstLogonWait=@()
+    $clearCount=0
+    for($i=0;$i -lt 120;$i++){
+        $overlay=[BandProbe]::FindWindow('FSIAWebControlHostClass',$null)
+        $visible=($overlay -ne [IntPtr]::Zero -and [BandProbe]::IsWindowVisible($overlay))
+        $animations=@(Get-Process FirstLogonAnim -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $state.ScriptSession})
+        if($i % 6 -eq 0){
+            $state.FirstLogonWait+=@{Seconds=$i*5;Overlay=$overlay.ToInt64();Visible=$visible;ProcessIds=@($animations|ForEach-Object {$_.Id})}
+            Publish 'WAIT_FIRST_LOGON_COMPLETE'
+        }
+        if(-not $visible -and $animations.Count -eq 0){$clearCount++}else{$clearCount=0}
+        if($clearCount -ge 3){break}
+        Start-Sleep -Seconds 5
+    }
+    Require ($clearCount -ge 3) 'Guest first sign-in did not finish within ten minutes; interactive validation unavailable'
+    Publish 'FIRST_LOGON_COMPLETE'
     $source=$null
     for($i=0;$i -lt 60 -and -not $source;$i++){
         foreach($root in $roots){if(Test-Path ($root+'setup.exe')){$source=$root;break}}
