@@ -1,1 +1,1 @@
-Validate compiled resize correction with existing navigation and resize assertions.
+Validate active tab navigation, mouse input, and HWND cleanup using the verified resize installer.

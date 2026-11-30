@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@()}
+$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@()}
 $roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
@@ -34,7 +34,7 @@ function ReadTrace {
     } finally {$stream.Dispose()}
 }
 function Require([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
-function Snapshot($window,[string]$label,[bool]$resize=$false) {
+function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false) {
     $h=[IntPtr][long]$window.HWND
     $children=[System.Collections.Generic.List[object]]::new()
     $cb=[BandProbe+EnumProc]{
@@ -73,7 +73,7 @@ function Snapshot($window,[string]$label,[bool]$resize=$false) {
         $layout+=@{Toolbar=$toolbar;Host=$hostWindow;View=$view;FitsHost=$fits;SeparateFromContent=$separate}
     }
     $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
-    if($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
+    if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
@@ -192,6 +192,132 @@ function TestResize($window,[string]$folder) {
     $state.ResizeTests+=@($record)
     Publish 'RESIZE_TEST_RECORDED'
 }
+# Read the active address from the actual focused UI, not a possibly inactive
+# Shell.Windows COM object that shares the same CabinetWClass HWND.
+function ReadActiveTabPath($keys,[IntPtr]$top) {
+    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before address read'
+    $keys.SendKeys('^l')
+    try {
+        for($i=0;$i -lt 10;$i++){
+            Start-Sleep -Milliseconds 200
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground during address read'
+            $element=[System.Windows.Automation.AutomationElement]::FocusedElement
+            if($null -eq $element -or $element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit){continue}
+            $pattern=$null
+            if($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){
+                return [string]$pattern.Current.Value
+            }
+        }
+        throw 'Active Explorer address edit did not expose a UI Automation value'
+    }finally{$keys.SendKeys('{ESC}')}
+}
+function SetActiveTabPath($keys,[IntPtr]$top,[string]$path) {
+    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before address navigation'
+    $keys.SendKeys('^l')
+    Start-Sleep -Milliseconds 300
+    $keys.SendKeys('^a')
+    $keys.SendKeys($path)
+    $keys.SendKeys('{ENTER}')
+    Start-Sleep -Seconds 2
+}
+function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expected) {
+    for($i=0;$i -lt 10;$i++){
+        Start-Sleep -Milliseconds 500
+        $actual=ReadActiveTabPath $keys $top
+        if($actual -eq $expected){break}
+    }
+    Snapshot $window ('TAB: '+$label) $false $true
+    $sample=$state.TabSnapshots[-1]
+    $visible=@($sample.AlternateLayout|Where-Object {$_.Toolbar.Visible})
+    $wrappers=@($sample.BandWindows|Where-Object {$_.Visible})
+    $hosts=@($sample.Children|Where-Object {$_.Class -eq 'ShellTabWindowClass' -and $_.Parent -eq $top.ToInt64() -and $_.Visible})
+    $check=[ordered]@{Label=$label;Expected=$expected;Actual=$actual;Root=$sample.Hwnd;VisibleToolbars=$visible.Count;VisibleWrappers=$wrappers.Count;VisibleHosts=$hosts.Count;Passed=$false}
+    if($visible.Count -eq 1 -and $wrappers.Count -eq 1 -and $hosts.Count -eq 1){
+        $l=$visible[0]
+        $check.Host=$l.Host.Handle
+        $check.Toolbar=$l.Toolbar.Handle
+        $check.Wrapper=$l.Toolbar.Parent
+        $check.Passed=($actual -eq $expected -and $sample.Hwnd -eq $top.ToInt64() -and $l.Host.Handle -eq $hosts[0].Handle -and $l.Toolbar.Parent -eq $wrappers[0].Handle -and $l.FitsHost -and $l.SeparateFromContent -and ($l.Toolbar.Right-$l.Toolbar.Left) -eq ($l.Host.Right-$l.Host.Left))
+    }
+    return $check
+}
+function ClickTabUp([IntPtr]$top,$check) {
+    $toolbar=[IntPtr][long]$check.Toolbar
+    Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Tab toolbar belongs to another window'
+    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before tab click'
+    Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 1) 'Expected exactly one test toolbar button'
+    Require ([BandProbe]::ToolbarQuery($toolbar,0x409,1) -ne 0) 'Tab Up button disabled'
+    Require ([BandProbe]::ToolbarQuery($toolbar,0x419,1) -eq 0) 'Unexpected tab Up button index'
+    $size=[BandProbe]::ToolbarQuery($toolbar,0x43A,0)
+    $width=$size -band 65535
+    $height=($size -shr 16) -band 65535
+    Require ($width -gt 0 -and $height -gt 0) 'Invalid tab Up geometry'
+    $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+    Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to tab toolbar'
+    Start-Sleep -Milliseconds 200
+    $hit=[BandProbe]::Hit($point.X,$point.Y)
+    Require ($hit -eq $toolbar -and [BandProbe]::GetForegroundWindow() -eq $top) 'Tab mouse hit did not reach the active toolbar'
+    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+    return @{Mode='MOUSE';HitHwnd=$hit.ToInt64();Toolbar=$toolbar.ToInt64();X=$point.X;Y=$point.Y}
+}
+function TestTabs($window) {
+    $record=[ordered]@{Passed=$false;Checks=@();Clicks=@();ClosedHandles=@()}
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $keys=New-Object -ComObject WScript.Shell
+        $top=[IntPtr][long]$window.HWND
+        [void][BandProbe]::SetForegroundWindow($top)
+        Start-Sleep -Milliseconds 500
+        SetActiveTabPath $keys $top 'C:\Windows\System32'
+        $a=CheckActiveTab $window $keys $top 'FIRST' 'C:\Windows\System32'
+        $record.Checks+=@($a)
+        Require $a.Passed 'Initial tab failed path or layout verification'
+        $keys.SendKeys('^t')
+        Start-Sleep -Seconds 3
+        SetActiveTabPath $keys $top 'C:\Users\Public'
+        $b=CheckActiveTab $window $keys $top 'SECOND' 'C:\Users\Public'
+        $record.Checks+=@($b)
+        Require ($b.Passed -and $b.Host -ne $a.Host) 'Second tab not verified as a distinct active host'
+        $keys.SendKeys('^{TAB}')
+        Start-Sleep -Seconds 2
+        $a2=CheckActiveTab $window $keys $top 'SWITCH_FIRST' 'C:\Windows\System32'
+        $record.Checks+=@($a2)
+        Require ($a2.Passed -and $a2.Host -eq $a.Host) 'First tab did not reactivate correctly'
+        $record.Clicks+=@(ClickTabUp $top $a2)
+        $a3=CheckActiveTab $window $keys $top 'FIRST_UP' 'C:\Windows'
+        $record.Checks+=@($a3)
+        Require ($a3.Passed -and $a3.Host -eq $a.Host) 'First tab Up click did not navigate correctly'
+        $keys.SendKeys('^{TAB}')
+        Start-Sleep -Seconds 2
+        $b2=CheckActiveTab $window $keys $top 'SWITCH_SECOND' 'C:\Users\Public'
+        $record.Checks+=@($b2)
+        Require ($b2.Passed -and $b2.Host -eq $b.Host) 'Second tab path or host changed after first tab click'
+        $record.Clicks+=@(ClickTabUp $top $b2)
+        $b3=CheckActiveTab $window $keys $top 'SECOND_UP' 'C:\Users'
+        $record.Checks+=@($b3)
+        Require ($b3.Passed -and $b3.Host -eq $b.Host) 'Second tab Up click did not navigate correctly'
+        $keys.SendKeys('^w')
+        Start-Sleep -Seconds 2
+        $a4=CheckActiveTab $window $keys $top 'CLOSE_SECOND' 'C:\Windows'
+        $record.Checks+=@($a4)
+        Require ($a4.Passed -and $a4.Host -eq $a.Host) 'First tab did not survive second tab close'
+        foreach($handle in @($b3.Host,$b3.Toolbar,$b3.Wrapper)){
+            for($i=0;$i -lt 20 -and [BandProbe]::IsWindow([IntPtr][long]$handle);$i++){Start-Sleep -Milliseconds 250}
+            $record.ClosedHandles+=@{Handle=$handle;Destroyed=(-not [BandProbe]::IsWindow([IntPtr][long]$handle))}
+        }
+        Require (@($record.ClosedHandles|Where-Object {-not $_.Destroyed}).Count -eq 0) 'Closed tab retained a host or toolbar HWND'
+        $keys.SendKeys('%{F4}')
+        foreach($handle in @($top.ToInt64(),$a4.Host,$a4.Toolbar,$a4.Wrapper)){
+            for($i=0;$i -lt 20 -and [BandProbe]::IsWindow([IntPtr][long]$handle);$i++){Start-Sleep -Milliseconds 250}
+            $record.ClosedHandles+=@{Handle=$handle;Destroyed=(-not [BandProbe]::IsWindow([IntPtr][long]$handle))}
+        }
+        Require (@($record.ClosedHandles|Where-Object {-not $_.Destroyed}).Count -eq 0) 'Closed window retained a host or toolbar HWND'
+        $record.Passed=$true
+    }catch{$record.Error=$_.Exception.Message;$record.FailureLine=$_.InvocationInfo.ScriptLineNumber}
+    $state.TabTests+=@($record)
+    Publish 'TAB_TEST_RECORDED'
+}
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -225,6 +351,7 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
     [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
@@ -358,6 +485,7 @@ public static class BandProbe {
         TestUpButton $window $folder
         TestResize $window $folder
     }
+    TestTabs $window
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'

@@ -102,7 +102,7 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
@@ -127,7 +127,19 @@ jobs:
           assert len(resize)==2, 'Missing resize results'
           for t in resize:
             assert len(t.get('Checks',[]))==2 and t['Passed'], t
-          print('RESIZE_RESTORE_PASS (target build and tab handling unverified)')
+          print('RESIZE_RESTORE_PASS (target build unverified)')
+          tabs=r.get('TabTests',[])
+          assert len(tabs)==1, 'Missing tab lifecycle result'
+          t=tabs[0]
+          assert t.get('Passed'), t
+          checks=t.get('Checks',[])
+          assert [c['Label'] for c in checks]==['FIRST','SECOND','SWITCH_FIRST','FIRST_UP','SWITCH_SECOND','SECOND_UP','CLOSE_SECOND'], t
+          assert all(c['Passed'] and c['Actual']==c['Expected'] and c['VisibleToolbars']==c['VisibleWrappers']==c['VisibleHosts']==1 for c in checks), t
+          clicks=t.get('Clicks',[])
+          assert len(clicks)==2 and all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in clicks), t
+          closed=t.get('ClosedHandles',[])
+          assert len(closed)==7 and all(c['Destroyed'] for c in closed), t
+          print('TAB_LIFECYCLE_PASS (25H2; target build and other commands unverified)')
           PY
       - name: Collect evidence
         if: always()
