@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@()}
+$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@()}
 $roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
@@ -34,7 +34,7 @@ function ReadTrace {
     } finally {$stream.Dispose()}
 }
 function Require([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
-function Snapshot($window,[string]$label) {
+function Snapshot($window,[string]$label,[bool]$resize=$false) {
     $h=[IntPtr][long]$window.HWND
     $children=[System.Collections.Generic.List[object]]::new()
     $cb=[BandProbe+EnumProc]{
@@ -72,7 +72,8 @@ function Snapshot($window,[string]$label) {
         $separate=($null -ne $view -and $toolbar.Bottom -le $view.Top -and $view.Right -gt $view.Left -and $view.Bottom -gt $view.Top)
         $layout+=@{Toolbar=$toolbar;Host=$hostWindow;View=$view;FitsHost=$fits;SeparateFromContent=$separate}
     }
-    $state.Snapshots+=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    if($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
@@ -153,6 +154,43 @@ function TestUpButton($window,[string]$folder) {
     }
     $state.NavigationTests+=@($record)
     Publish 'NAVIGATION_TEST_RECORDED'
+}
+function TestResize($window,[string]$folder) {
+    $record=[ordered]@{Folder=$folder;Passed=$false;Checks=@()}
+    $top=[IntPtr]::Zero
+    try {
+        $baseline=$state.Snapshots[-1]
+        $top=[IntPtr][long]$baseline.Hwnd
+        $original=@($baseline.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+        Require ($original.Count -eq 1) 'Expected exactly one initial toolbar'
+        $originalWidth=$original[0].Host.Right-$original[0].Host.Left
+        $record.OriginalHostWidth=$originalWidth
+        $record.OriginalToolbar=$original[0].Toolbar.Handle
+        foreach($mode in @('MAXIMIZED','RESTORED')){
+            $cmd=if($mode -eq 'MAXIMIZED'){3}else{9}
+            [void][BandProbe]::ShowWindow($top,$cmd)
+            Start-Sleep -Seconds 3
+            Snapshot $window ($folder+': '+$mode) $true
+            $sample=$state.ResizeSnapshots[-1]
+            $visible=@($sample.AlternateLayout|Where-Object {$_.Toolbar.Visible})
+            $check=[ordered]@{Mode=$mode;Hwnd=$sample.Hwnd;VisibleToolbars=$visible.Count;Passed=$false}
+            if($visible.Count -eq 1){
+                $l=$visible[0]
+                $check.Toolbar=$l.Toolbar.Handle
+                $check.HostWidth=$l.Host.Right-$l.Host.Left
+                $check.ToolbarWidth=$l.Toolbar.Right-$l.Toolbar.Left
+                $check.FitsHost=$l.FitsHost
+                $check.SeparateFromContent=$l.SeparateFromContent
+                $check.ExpectedWidthChange=if($mode -eq 'MAXIMIZED'){$check.HostWidth -gt $originalWidth}else{$check.HostWidth -eq $originalWidth}
+                $check.Passed=($sample.Hwnd -eq $baseline.Hwnd -and $check.Toolbar -eq $record.OriginalToolbar -and $check.FitsHost -and $check.SeparateFromContent -and $check.ToolbarWidth -eq $check.HostWidth -and $check.ExpectedWidthChange)
+            }
+            $record.Checks+=@($check)
+        }
+        $record.Passed=(@($record.Checks|Where-Object {$_.Passed}).Count -eq 2)
+    }catch{$record.Error=$_.Exception.Message}
+    finally{if($top -ne [IntPtr]::Zero){[void][BandProbe]::ShowWindow($top,9)}}
+    $state.ResizeTests+=@($record)
+    Publish 'RESIZE_TEST_RECORDED'
 }
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
@@ -318,6 +356,7 @@ public static class BandProbe {
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
         TestUpButton $window $folder
+        TestResize $window $folder
     }
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)

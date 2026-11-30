@@ -1,1 +1,1 @@
-Wait for normal guest first sign-in completion before Explorer restart and input tests.
+Validate toolbar geometry and identity across maximize and restore after successful navigation.
