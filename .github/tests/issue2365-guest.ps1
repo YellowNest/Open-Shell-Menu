@@ -76,6 +76,8 @@ function Snapshot($window,[string]$label) {
 }
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
+    $raised=$false
+    $top=[IntPtr]::Zero
     try {
         $sample=$state.Snapshots[-1]
         $layout=$sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent}|Select-Object -First 1
@@ -93,36 +95,39 @@ function TestUpButton($window,[string]$folder) {
         $width=$size -band 65535
         $height=($size -shr 16) -band 65535
         Require ($width -gt 0 -and $height -gt 0 -and $width -le ($layout.Toolbar.Right-$layout.Toolbar.Left) -and $height -le ($layout.Toolbar.Bottom-$layout.Toolbar.Top)) 'Invalid button geometry'
+        # FSIA may remain above the Explorer window in the unattended guest.
+        # Raise only our test Explorer window, never hide or terminate system windows.
+        Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Toolbar belongs to another top-level window'
         [void][BandProbe]::SetForegroundWindow($top)
         Start-Sleep -Milliseconds 500
-        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer is not foreground'
         $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
-        $x=$point.X
-        $y=$point.Y
-        $hit=[BandProbe]::Hit($x,$y)
+        $hit=[BandProbe]::Hit($point.X,$point.Y)
         $root=[BandProbe]::GetAncestor($hit,2)
         $rootName=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($root,$rootName,256)
         $rootPid=[uint32]0
         [void][BandProbe]::GetWindowThreadProcessId($root,[ref]$rootPid)
-        $record.InitialHit=@{Hwnd=$hit.ToInt64();Root=$root.ToInt64();RootClass=$rootName.ToString();RootPid=$rootPid;ExplorerRoot=$top.ToInt64()}
-        # An unrelated window covered the same coordinates in both previous
-        # Explorer instances. Move the test window, not the unrelated window.
-        if($hit -ne $toolbar -and $root -ne $top -and $root -ne [IntPtr]::Zero){
-            [void][BandProbe]::ShowWindow($top,3)
-            Start-Sleep -Seconds 2
-            $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
-            $x=$point.X
-            $y=$point.Y
-            $hit=[BandProbe]::Hit($x,$y)
-            $record.MaximizedForHitTest=$true
+        $record.InitialHit=@{Hwnd=$hit.ToInt64();Root=$root.ToInt64();RootClass=$rootName.ToString();RootPid=$rootPid;ExplorerRoot=$top.ToInt64();Foreground=[BandProbe]::GetForegroundWindow().ToInt64()}
+        if($rootPid){$record.InitialHit.Process=(Get-Process -Id $rootPid -ErrorAction SilentlyContinue).ProcessName}
+        if($hit -ne $toolbar -and $root -ne $top -and $rootName.ToString() -eq 'FSIAWebControlHostClass'){
+            $raised=[BandProbe]::SetWindowPos($top,[IntPtr](-1),0,0,0,0,0x0013)
+            $record.TemporarilyRaised=$raised
+            Start-Sleep -Milliseconds 500
         }
-        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before input'
+        [void][BandProbe]::SetForegroundWindow($top)
+        Start-Sleep -Milliseconds 500
+        $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+        $x=$point.X
+        $y=$point.Y
+        $hit=[BandProbe]::Hit($x,$y)
         $name=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($hit,$name,256)
-        $record.Click=@{X=$x;Y=$y;Width=$width;Height=$height;HitHwnd=$hit.ToInt64();HitClass=$name.ToString();HitParent=[BandProbe]::GetParent($hit).ToInt64();SnapshotLeft=$layout.Toolbar.Left;SnapshotTop=$layout.Toolbar.Top}
+        $record.Click=@{X=$x;Y=$y;Width=$width;Height=$height;HitHwnd=$hit.ToInt64();HitClass=$name.ToString();HitParent=[BandProbe]::GetParent($hit).ToInt64();Foreground=[BandProbe]::GetForegroundWindow().ToInt64()}
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer is not foreground before input'
         if($hit -eq $toolbar){
             Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move test cursor'
+            Start-Sleep -Milliseconds 200
+            Require ([BandProbe]::Hit($x,$y) -eq $toolbar) 'Toolbar hit changed before input'
             [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
             [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
             $record.InputMode='MOUSE'
@@ -143,6 +148,9 @@ function TestUpButton($window,[string]$folder) {
         $record.Passed=($record.InputMode -eq 'MOUSE' -and $record.After -eq $record.Expected)
         if(-not $record.Passed){$record.Error=if($record.InputMode -eq 'COMMAND_ONLY'){'Screen hit did not reach toolbar; command dispatch evaluated separately'}else{'Click did not navigate to the parent folder'}}
     }catch{$record.Error=$_.Exception.Message}
+    finally {
+        if($raised){$record.TopmostRestored=[BandProbe]::SetWindowPos($top,[IntPtr](-2),0,0,0,0,0x0013)}
+    }
     $state.NavigationTests+=@($record)
     Publish 'NAVIGATION_TEST_RECORDED'
 }
@@ -196,6 +204,7 @@ public static class BandProbe {
         if(SendMessageTimeout(wrapper,0x111,new UIntPtr(1),toolbar,2,2000,out result)==IntPtr.Zero)
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr insertAfter,int x,int y,int cx,int cy,uint flags);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
