@@ -1,1 +1,1 @@
-Diagnose toolbar hit testing and isolate Up command dispatch.
+Identify hit-test root and test maximized Explorer when an unrelated window covers the toolbar.

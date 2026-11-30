@@ -100,6 +100,24 @@ function TestUpButton($window,[string]$folder) {
         $x=$point.X
         $y=$point.Y
         $hit=[BandProbe]::Hit($x,$y)
+        $root=[BandProbe]::GetAncestor($hit,2)
+        $rootName=[Text.StringBuilder]::new(256)
+        [void][BandProbe]::GetClassName($root,$rootName,256)
+        $rootPid=[uint32]0
+        [void][BandProbe]::GetWindowThreadProcessId($root,[ref]$rootPid)
+        $record.InitialHit=@{Hwnd=$hit.ToInt64();Root=$root.ToInt64();RootClass=$rootName.ToString();RootPid=$rootPid;ExplorerRoot=$top.ToInt64()}
+        # An unrelated window covered the same coordinates in both previous
+        # Explorer instances. Move the test window, not the unrelated window.
+        if($hit -ne $toolbar -and $root -ne $top -and $root -ne [IntPtr]::Zero){
+            [void][BandProbe]::ShowWindow($top,3)
+            Start-Sleep -Seconds 2
+            $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+            $x=$point.X
+            $y=$point.Y
+            $hit=[BandProbe]::Hit($x,$y)
+            $record.MaximizedForHitTest=$true
+        }
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before input'
         $name=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($hit,$name,256)
         $record.Click=@{X=$x;Y=$y;Width=$width;Height=$height;HitHwnd=$hit.ToInt64();HitClass=$name.ToString();HitParent=[BandProbe]::GetParent($hit).ToInt64();SnapshotLeft=$layout.Toolbar.Left;SnapshotTop=$layout.Toolbar.Top}
@@ -158,6 +176,8 @@ public static class BandProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
     [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
