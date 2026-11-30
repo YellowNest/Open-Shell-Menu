@@ -36,16 +36,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          expected=792ea52244add8b3110e8bc0bd63752dc84b57ee
+          expected=a1002f6d805df2e1edeb38e9c892dbca2951c85b
           git merge-base --is-ancestor "$expected" HEAD
           git diff --exit-code "$expected" HEAD -- Src/
-          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46453656890 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
+          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46492796426 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
           echo "DIAGNOSTIC_BUILD_SHA=$expected"
       - uses: actions/download-artifact@v8
         with:
           name: issue2365-host-evidence-setup
           repository: YellowNest/Open-Shell-Menu
-          run-id: 46453656890
+          run-id: 46492796426
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run Explorer activation probe
@@ -102,7 +102,7 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
@@ -141,7 +141,15 @@ jobs:
           assert len(clicks)==2 and all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in clicks), t
           closed=t.get('ClosedHandles',[])
           assert len(closed)==7 and all(c['Destroyed'] for c in closed), t
-          print('TAB_LIFECYCLE_PASS (25H2; target build and other commands unverified)')
+          print('TAB_LIFECYCLE_PASS (25H2; target build unverified)')
+          history=r.get('HistoryTests',[])
+          assert len(history)==1 and history[0]['Passed'], history
+          h=history[0]
+          assert [c['Label'] for c in h['Checks']]==['HISTORY_START','BACK','FORWARD'], h
+          assert all(c['Passed'] and c['Actual']==c['Expected'] for c in h['Checks']), h
+          assert [c['Command'] for c in h['Clicks']]==[2,3], h
+          assert all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in h['Clicks']), h
+          print('BACK_FORWARD_MOUSE_PASS (25H2; remaining commands and target build unverified)')
           PY
       - name: Collect evidence
         if: always()

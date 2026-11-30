@@ -59,6 +59,7 @@ public:
 
 	BEGIN_SINK_MAP( CExplorerBHO )
 		SINK_ENTRY_EX(1, DIID_DWebBrowserEvents2, DISPID_DOCUMENTCOMPLETE, OnDocumentComplete)
+		SINK_ENTRY_EX(1, DIID_DWebBrowserEvents2, DISPID_COMMANDSTATECHANGE, OnCommandStateChange)
 		SINK_ENTRY_EX(1, DIID_DWebBrowserEvents2, DISPID_ONQUIT, OnQuit)
 		SINK_ENTRY_EX(2, DIID_DShellFolderViewEvents, DISPID_SELECTIONCHANGED, OnSelChanged)
 	END_SINK_MAP()
@@ -109,6 +110,7 @@ public:
 
 	// DWebBrowserEvents2
 	STDMETHOD(OnDocumentComplete)( IDispatch *pDisp, VARIANT *URL );
+	STDMETHOD(OnCommandStateChange)( long Command, VARIANT_BOOL Enable );
 	STDMETHOD(OnQuit)( void );
 
 	// DShellFolderViewEvents

@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@()}
+$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@();HistoryTests=@()}
 $roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
@@ -88,20 +88,20 @@ function TestUpButton($window,[string]$folder) {
         $record.ToolbarHwnd=$toolbar.ToInt64()
         $record.Before=[string]$window.Document.Folder.Self.Path
         Require ($record.Before -eq $folder) 'Unexpected source folder'
-        # The test profile contains exactly one button, command 1, bound to Up.
-        Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 1) 'Expected exactly one test toolbar button'
+        # The first of three test buttons is command 1, bound to Up.
+        Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 3) 'Expected exactly three test toolbar buttons'
         Require ([BandProbe]::ToolbarQuery($toolbar,0x409,1) -ne 0) 'Up button disabled'
         Require ([BandProbe]::ToolbarQuery($toolbar,0x419,1) -eq 0) 'Unexpected toolbar button index'
-        $size=[BandProbe]::ToolbarQuery($toolbar,0x43A,0)
-        $width=$size -band 65535
-        $height=($size -shr 16) -band 65535
+        $rect=[BandProbe]::ButtonRect($toolbar,0)
+        $width=$rect.Right-$rect.Left
+        $height=$rect.Bottom-$rect.Top
         Require ($width -gt 0 -and $height -gt 0 -and $width -le ($layout.Toolbar.Right-$layout.Toolbar.Left) -and $height -le ($layout.Toolbar.Bottom-$layout.Toolbar.Top)) 'Invalid button geometry'
         # FSIA may remain above the Explorer window in the unattended guest.
         # Raise only our test Explorer window, never hide or terminate system windows.
         Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Toolbar belongs to another top-level window'
         [void][BandProbe]::SetForegroundWindow($top)
         Start-Sleep -Milliseconds 500
-        $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+        $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor(($rect.Left+$rect.Right)/2),[int][Math]::Floor(($rect.Top+$rect.Bottom)/2))
         $hit=[BandProbe]::Hit($point.X,$point.Y)
         $root=[BandProbe]::GetAncestor($hit,2)
         $rootName=[Text.StringBuilder]::new(256)
@@ -117,7 +117,7 @@ function TestUpButton($window,[string]$folder) {
         }
         [void][BandProbe]::SetForegroundWindow($top)
         Start-Sleep -Milliseconds 500
-        $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+        $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor(($rect.Left+$rect.Right)/2),[int][Math]::Floor(($rect.Top+$rect.Bottom)/2))
         $x=$point.X
         $y=$point.Y
         $hit=[BandProbe]::Hit($x,$y)
@@ -290,25 +290,52 @@ function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expec
     }
     return $check
 }
-function ClickTabUp([IntPtr]$top,$check) {
+function ClickTabUp([IntPtr]$top,$check,[uint32]$command=1) {
     $toolbar=[IntPtr][long]$check.Toolbar
     Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Tab toolbar belongs to another window'
     Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before tab click'
-    Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 1) 'Expected exactly one test toolbar button'
-    Require ([BandProbe]::ToolbarQuery($toolbar,0x409,1) -ne 0) 'Tab Up button disabled'
-    Require ([BandProbe]::ToolbarQuery($toolbar,0x419,1) -eq 0) 'Unexpected tab Up button index'
-    $size=[BandProbe]::ToolbarQuery($toolbar,0x43A,0)
-    $width=$size -band 65535
-    $height=($size -shr 16) -band 65535
-    Require ($width -gt 0 -and $height -gt 0) 'Invalid tab Up geometry'
-    $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+    Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 3) 'Expected exactly three test toolbar buttons'
+    Require ([BandProbe]::ToolbarQuery($toolbar,0x409,$command) -ne 0) ('Toolbar button disabled: '+$command)
+    $index=[BandProbe]::ToolbarQuery($toolbar,0x419,$command)
+    Require ($index -eq ($command-1)) 'Unexpected toolbar command index'
+    $rect=[BandProbe]::ButtonRect($toolbar,[uint32]$index)
+    Require ($rect.Right -gt $rect.Left -and $rect.Bottom -gt $rect.Top) 'Invalid toolbar button geometry'
+    $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor(($rect.Left+$rect.Right)/2),[int][Math]::Floor(($rect.Top+$rect.Bottom)/2))
     Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to tab toolbar'
     Start-Sleep -Milliseconds 200
     $hit=[BandProbe]::Hit($point.X,$point.Y)
     Require ($hit -eq $toolbar -and [BandProbe]::GetForegroundWindow() -eq $top) 'Tab mouse hit did not reach the active toolbar'
     [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
     [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-    return @{Mode='MOUSE';HitHwnd=$hit.ToInt64();Toolbar=$toolbar.ToInt64();X=$point.X;Y=$point.Y}
+    return @{Mode='MOUSE';Command=$command;Index=$index;HitHwnd=$hit.ToInt64();Toolbar=$toolbar.ToInt64();X=$point.X;Y=$point.Y}
+}
+function TestHistory($window) {
+    $record=[ordered]@{Passed=$false;Checks=@();Clicks=@()}
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $keys=New-Object -ComObject WScript.Shell
+        $top=[IntPtr][long]$window.HWND
+        [void][BandProbe]::SetForegroundWindow($top)
+        Start-Sleep -Milliseconds 500
+        SetActiveTabPath $keys $top 'C:\Windows'
+        SetActiveTabPath $keys $top 'C:\Users'
+        $check=CheckActiveTab $window $keys $top 'HISTORY_START' 'C:\Users'
+        $record.Checks+=@($check)
+        Require $check.Passed 'History starting layout or path invalid'
+        $hostId=$check.Host
+        $toolbarId=$check.Toolbar
+        $record.Clicks+=@(ClickTabUp $top $check 2)
+        $check=CheckActiveTab $window $keys $top 'BACK' 'C:\Windows'
+        $record.Checks+=@($check)
+        Require ($check.Passed -and $check.Host -eq $hostId -and $check.Toolbar -eq $toolbarId) 'Back did not navigate in the same tab'
+        $record.Clicks+=@(ClickTabUp $top $check 3)
+        $check=CheckActiveTab $window $keys $top 'FORWARD' 'C:\Users'
+        $record.Checks+=@($check)
+        Require ($check.Passed -and $check.Host -eq $hostId -and $check.Toolbar -eq $toolbarId) 'Forward did not navigate in the same tab'
+        $record.Passed=$true
+    }catch{$record.Error=$_.Exception.Message;$record.FailureLine=$_.InvocationInfo.ScriptLineNumber}
+    $state.HistoryTests+=@($record)
+    Publish 'HISTORY_TEST_RECORDED'
 }
 function TestTabs($window) {
     $record=[ordered]@{Passed=$false;Checks=@();Clicks=@();ClosedHandles=@()}
@@ -424,6 +451,33 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
     [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr VirtualAllocEx(IntPtr process,IntPtr address,UIntPtr size,uint allocation,uint protect);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool VirtualFreeEx(IntPtr process,IntPtr address,UIntPtr size,uint freeType);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool ReadProcessMemory(IntPtr process,IntPtr address,out Rect buffer,UIntPtr size,out UIntPtr read);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    public static Rect ButtonRect(IntPtr hwnd,uint index) {
+        uint pid;
+        GetWindowThreadProcessId(hwnd,out pid);
+        IntPtr process=OpenProcess(0x0018,false,pid);
+        if(process==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        IntPtr remote=IntPtr.Zero;
+        try {
+            UIntPtr size=new UIntPtr(16);
+            remote=VirtualAllocEx(process,IntPtr.Zero,size,0x3000,4);
+            if(remote==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            UIntPtr result,read;
+            if(SendMessageTimeout(hwnd,0x41D,new UIntPtr(index),remote,2,2000,out result)==IntPtr.Zero || result==UIntPtr.Zero)
+                throw new InvalidOperationException("TB_GETITEMRECT failed");
+            Rect rect;
+            if(!ReadProcessMemory(process,remote,out rect,size,out read) || read.ToUInt64()!=16)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return rect;
+        } finally {
+            if(remote!=IntPtr.Zero) VirtualFreeEx(process,remote,UIntPtr.Zero,0x8000);
+            CloseHandle(process);
+        }
+    }
     public static long ToolbarQuery(IntPtr hwnd,uint msg,uint wp) {
         UIntPtr result;
         if(SendMessageTimeout(hwnd,msg,new UIntPtr(wp),IntPtr.Zero,2,2000,out result)==IntPtr.Zero)
@@ -499,7 +553,7 @@ public static class BandProbe {
     $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
     New-Item -Path $settings -Force|Out-Null
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
-    $testItems=[string[]]@('Items=UpItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3')
+    $testItems=[string[]]@('Items=UpItem,BackItem,ForwardItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3','BackItem.Command=back','BackItem.Icon=,2','BackItem.IconDisabled=,3','ForwardItem.Command=forward','ForwardItem.Icon=,2','ForwardItem.IconDisabled=,3')
     New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value $testItems -Force|Out-Null
     $state.TestToolbarItems=@($testItems)
     $since=Get-Date
@@ -534,6 +588,7 @@ public static class BandProbe {
         TestUpButton $window $folder
         TestResize $window $folder
     }
+    TestHistory $window
     TestTabs $window
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)

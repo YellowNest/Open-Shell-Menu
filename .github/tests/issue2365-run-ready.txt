@@ -1,1 +1,1 @@
-Verify unique screen ownership and per-tab layout, actual navigation and closure; retain raw visibility counts.
+Validate compiled command-state and cleanup changes with real Up, Back, Forward mouse input and existing regressions.
