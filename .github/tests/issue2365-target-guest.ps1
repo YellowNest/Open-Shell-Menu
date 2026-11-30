@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@();HistoryTests=@()}
+$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@();HistoryTests=@();ActivationTests=@()}
 $roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
@@ -75,6 +75,56 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
+# Explorer can open a folder without granting the caller foreground ownership.
+# Raise only the selected test window and, if necessary, activate its verified
+# non-client caption by real mouse input. Never click an unrelated window.
+function ActivateTestExplorer([IntPtr]$top) {
+    $record=[ordered]@{Target=$top.ToInt64();Before=[BandProbe]::GetForegroundWindow().ToInt64();Method='ALREADY_FOREGROUND';Passed=$false}
+    try {
+        $cls=[Text.StringBuilder]::new(256)
+        [void][BandProbe]::GetClassName($top,$cls,256)
+        Require ($cls.ToString() -eq 'CabinetWClass' -and [BandProbe]::GetAncestor($top,2) -eq $top) 'Invalid Explorer activation target'
+        if([BandProbe]::GetForegroundWindow() -ne $top){
+            $record.Method='SET_FOREGROUND'
+            $record.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
+            Start-Sleep -Milliseconds 500
+        }
+        if([BandProbe]::GetForegroundWindow() -ne $top){
+            $record.Method='RAISE_AND_CAPTION_MOUSE'
+            if([BandProbe]::IsIconic($top)){[void][BandProbe]::ShowWindow($top,9)}
+            Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,0,0,0,0,0x0013)) 'Cannot raise selected Explorer window'
+            Start-Sleep -Milliseconds 400
+            $rect=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($top,[ref]$rect)) 'Cannot obtain Explorer caption bounds'
+            $found=$false
+            foreach($offset in @(12,20,28,36,44,52)){
+                foreach($fraction in @(0.35,0.5,0.65,0.2,0.75)){
+                    $x=[int]($rect.Left+($rect.Right-$rect.Left)*$fraction)
+                    $y=$rect.Top+$offset
+                    $hit=[BandProbe]::Hit($x,$y)
+                    if($hit -eq [IntPtr]::Zero -or [BandProbe]::GetAncestor($hit,2) -ne $top){continue}
+                    if([BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
+                    Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move cursor to Explorer caption'
+                    Start-Sleep -Milliseconds 150
+                    $hit=[BandProbe]::Hit($x,$y)
+                    if([BandProbe]::GetAncestor($hit,2) -ne $top -or [BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
+                    $record.Caption=@{X=$x;Y=$y;Hit=$hit.ToInt64();NonClientHit=2}
+                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                    $found=$true
+                    break
+                }
+                if($found){break}
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
+        Require $record.Passed 'Selected Explorer window did not acquire foreground ownership'
+    }finally{
+        $record.After=[BandProbe]::GetForegroundWindow().ToInt64()
+        $state.ActivationTests+=@($record)
+    }
+}
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
     $raised=$false
@@ -99,8 +149,7 @@ function TestUpButton($window,[string]$folder) {
         # FSIA may remain above the Explorer window in the unattended guest.
         # Raise only our test Explorer window, never hide or terminate system windows.
         Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Toolbar belongs to another top-level window'
-        [void][BandProbe]::SetForegroundWindow($top)
-        Start-Sleep -Milliseconds 500
+        ActivateTestExplorer $top
         $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor(($rect.Left+$rect.Right)/2),[int][Math]::Floor(($rect.Top+$rect.Bottom)/2))
         $hit=[BandProbe]::Hit($point.X,$point.Y)
         $root=[BandProbe]::GetAncestor($hit,2)
@@ -115,8 +164,7 @@ function TestUpButton($window,[string]$folder) {
             $record.TemporarilyRaised=$raised
             Start-Sleep -Milliseconds 500
         }
-        [void][BandProbe]::SetForegroundWindow($top)
-        Start-Sleep -Milliseconds 500
+        ActivateTestExplorer $top
         $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor(($rect.Left+$rect.Right)/2),[int][Math]::Floor(($rect.Top+$rect.Bottom)/2))
         $x=$point.X
         $y=$point.Y
@@ -315,8 +363,7 @@ function TestHistory($window) {
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $keys=New-Object -ComObject WScript.Shell
         $top=[IntPtr][long]$window.HWND
-        [void][BandProbe]::SetForegroundWindow($top)
-        Start-Sleep -Milliseconds 500
+        ActivateTestExplorer $top
         SetActiveTabPath $keys $top 'C:\Windows'
         SetActiveTabPath $keys $top 'C:\Users'
         $check=CheckActiveTab $window $keys $top 'HISTORY_START' 'C:\Users'
@@ -343,8 +390,7 @@ function TestTabs($window) {
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
         $keys=New-Object -ComObject WScript.Shell
         $top=[IntPtr][long]$window.HWND
-        [void][BandProbe]::SetForegroundWindow($top)
-        Start-Sleep -Milliseconds 500
+        ActivateTestExplorer $top
         SetActiveTabPath $keys $top 'C:\Windows\System32'
         $a=CheckActiveTab $window $keys $top 'FIRST' 'C:\Windows\System32'
         $record.Checks+=@($a)
@@ -446,6 +492,14 @@ public static class BandProbe {
             throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
     }
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr insertAfter,int x,int y,int cx,int cy,uint flags);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    public static long NonClientHit(IntPtr hwnd,int x,int y) {
+        UIntPtr result;
+        int packed=(x&0xffff)|((y&0xffff)<<16);
+        if(SendMessageTimeout(hwnd,0x84,UIntPtr.Zero,new IntPtr(packed),2,1000,out result)==IntPtr.Zero)
+            return -1;
+        return unchecked((long)result.ToUInt64());
+    }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);

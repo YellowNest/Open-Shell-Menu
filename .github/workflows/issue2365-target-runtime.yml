@@ -123,7 +123,7 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+          for key in ('Stage','OS','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
@@ -145,6 +145,8 @@ jobs:
           print('LAYOUT_PROBE_PASS (not full functional or target-build validation)')
           tests=r.get('NavigationTests',[])
           assert len(tests)==2, 'Missing navigation test results'
+          activation=r.get('ActivationTests',[])
+          assert len(activation)>=4 and all(a['Passed'] and a['After']==a['Target'] for a in activation), activation
           for t in tests:
             assert t['Passed'] and t.get('Before')==t['Folder'] and t.get('After')=='C:\\', t
           print('UP_BUTTON_NAVIGATION_PASS (target build; other commands unverified)')

@@ -1,1 +1,1 @@
-Clean Microsoft 26H2 evaluation image, verified CU, exact tested installer and mandatory target-build functional and crash assertions.
+Re-test verified 26300.10075 using explicit foreground ownership and validated caption mouse activation; preserve all functional and crash assertions.
