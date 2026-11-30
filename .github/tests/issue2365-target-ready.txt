@@ -1,0 +1,1 @@
+Clean Microsoft 26H2 evaluation image, verified CU, exact tested installer and mandatory target-build functional and crash assertions.
