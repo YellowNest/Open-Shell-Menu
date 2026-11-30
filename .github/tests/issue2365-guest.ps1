@@ -75,7 +75,7 @@ function Snapshot($window,[string]$label) {
     $state.Snapshots+=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
 }
 function TestUpButton($window,[string]$folder) {
-    $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false}
+    $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
     try {
         $sample=$state.Snapshots[-1]
         $layout=$sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent}|Select-Object -First 1
@@ -96,20 +96,34 @@ function TestUpButton($window,[string]$folder) {
         [void][BandProbe]::SetForegroundWindow($top)
         Start-Sleep -Milliseconds 500
         Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer is not foreground'
-        $x=[int]($layout.Toolbar.Left+[Math]::Floor($width/2))
-        $y=[int]($layout.Toolbar.Top+[Math]::Floor($height/2))
-        Require ([BandProbe]::Hit($x,$y) -eq $toolbar) 'Button center is not on the verified toolbar'
-        $record.Click=@{X=$x;Y=$y;Width=$width;Height=$height}
-        Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move test cursor'
-        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        $point=[BandProbe]::ScreenPoint($toolbar,[int][Math]::Floor($width/2),[int][Math]::Floor($height/2))
+        $x=$point.X
+        $y=$point.Y
+        $hit=[BandProbe]::Hit($x,$y)
+        $name=[Text.StringBuilder]::new(256)
+        [void][BandProbe]::GetClassName($hit,$name,256)
+        $record.Click=@{X=$x;Y=$y;Width=$width;Height=$height;HitHwnd=$hit.ToInt64();HitClass=$name.ToString();HitParent=[BandProbe]::GetParent($hit).ToInt64();SnapshotLeft=$layout.Toolbar.Left;SnapshotTop=$layout.Toolbar.Top}
+        if($hit -eq $toolbar){
+            Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move test cursor'
+            [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+            [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+            $record.InputMode='MOUSE'
+        }else{
+            # Isolate the existing command handler from screen hit-testing. This
+            # is not a successful click and must never satisfy the mouse test.
+            $wrapper=[BandProbe]::GetParent($toolbar)
+            Require ($wrapper.ToInt64() -eq $layout.Toolbar.Parent) 'Toolbar parent changed'
+            [BandProbe]::DispatchUp($wrapper,$toolbar)
+            $record.InputMode='COMMAND_ONLY'
+        }
         for($i=0;$i -lt 20;$i++){
             Start-Sleep -Milliseconds 500
             $record.After=[string]$window.Document.Folder.Self.Path
             if($record.After -eq $record.Expected){break}
         }
-        $record.Passed=($record.After -eq $record.Expected)
-        if(-not $record.Passed){$record.Error='Click did not navigate to the parent folder'}
+        $record.CommandDispatchPassed=($record.InputMode -eq 'COMMAND_ONLY' -and $record.After -eq $record.Expected)
+        $record.Passed=($record.InputMode -eq 'MOUSE' -and $record.After -eq $record.Expected)
+        if(-not $record.Passed){$record.Error=if($record.InputMode -eq 'COMMAND_ONLY'){'Screen hit did not reach toolbar; command dispatch evaluated separately'}else{'Click did not navigate to the parent folder'}}
     }catch{$record.Error=$_.Exception.Message}
     $state.NavigationTests+=@($record)
     Publish 'NAVIGATION_TEST_RECORDED'
@@ -149,6 +163,19 @@ public static class BandProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     public static IntPtr Hit(int x,int y) {return WindowFromPoint(new Point {X=x,Y=y});}
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern bool IsProcessDPIAware();
+    [DllImport("user32.dll",SetLastError=true)] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
+    public static Point ScreenPoint(IntPtr hwnd,int x,int y) {
+        Point p=new Point {X=x,Y=y};
+        if(!ClientToScreen(hwnd,ref p)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return p;
+    }
+    public static void DispatchUp(IntPtr wrapper,IntPtr toolbar) {
+        UIntPtr result;
+        if(SendMessageTimeout(wrapper,0x111,new UIntPtr(1),toolbar,2,2000,out result)==IntPtr.Zero)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+    }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
@@ -162,6 +189,8 @@ public static class BandProbe {
     }
 }
 '@
+    [void][BandProbe]::SetProcessDPIAware()
+    $state.DPIAware=[BandProbe]::IsProcessDPIAware()
     $reg=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
     $state.OS=@{ProductName=$reg.ProductName;DisplayVersion=$reg.DisplayVersion;Build=[int]$reg.CurrentBuildNumber;UBR=$reg.UBR;Edition=$reg.EditionID;Architecture=$env:PROCESSOR_ARCHITECTURE}
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))

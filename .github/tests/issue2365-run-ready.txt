@@ -1,1 +1,1 @@
-Verify actual Up toolbar click using the existing layout diagnostic installer.
+Diagnose toolbar hit testing and isolate Up command dispatch.
