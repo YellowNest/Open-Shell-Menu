@@ -1,1 +1,1 @@
-Validate toolbar geometry and identity across maximize and restore after successful navigation.
+Validate compiled resize correction with existing navigation and resize assertions.

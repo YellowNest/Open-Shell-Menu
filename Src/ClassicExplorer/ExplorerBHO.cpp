@@ -1582,6 +1582,31 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 	if (!IsWindowVisible(view) || !GetClientRect(host,&client) || !GetWindowRect(view,&rc))
 		return false;
 	MapWindowPoints(NULL,host,(POINT*)&rc,2);
+	// Explorer can replace the reserved rectangle during navigation or resizing.
+	// Keep the existing toolbar and reserve space again only for the known view.
+	if (m_AlternateBand)
+	{
+		if (view!=m_AlternateView || !m_AlternateBand->IsWindow())
+			return false;
+		HWND toolbar=m_AlternateBand->GetToolbar();
+		int height=m_AlternateReserved.top-m_AlternateOriginal.top;
+		if (!IsWindow(toolbar) || height<=0)
+			return false;
+		if (EqualRect(&rc,&m_AlternateReserved) && rc.right==client.right)
+			return true;
+		if (rc.top!=0 || rc.left!=0 || rc.right!=client.right || rc.bottom>client.bottom || rc.bottom<100 || height>rc.bottom/2)
+			return false;
+		RECT reserved=rc;
+		reserved.top+=height;
+		if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE))
+			return false;
+		m_AlternateOriginal=rc;
+		m_AlternateReserved=reserved;
+		::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+		::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+		ExplorerBandProbe("BHO alternate toolbar resized",S_OK,toolbar);
+		return true;
+	}
 	// Only the observed layout is supported: a direct content child spanning the tab.
 	if (rc.top!=0 || rc.left!=0 || rc.right!=client.right || rc.bottom>client.bottom || rc.bottom<100)
 		return false;
@@ -1654,7 +1679,9 @@ LRESULT CALLBACK CExplorerBHO::AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM w
 	CExplorerBHO *pThis=(CExplorerBHO*)uIdSubclass;
 	if (uMsg==WM_TIMER && wParam==uIdSubclass)
 	{
-		if (pThis->LayoutAlternateBand() || ++pThis->m_AlternateTicks>=40)
+		// Keep observing the diagnostic host after initial activation. Explorer
+		// may reset its content rectangle asynchronously after WM_SIZE.
+		if (!pThis->LayoutAlternateBand() && !pThis->m_AlternateBand && ++pThis->m_AlternateTicks>=40)
 			KillTimer(hWnd,uIdSubclass);
 		return 0;
 	}

@@ -36,16 +36,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          expected=29d9323d8240d29602df0f3d773797a864abbe0c
+          expected=792ea52244add8b3110e8bc0bd63752dc84b57ee
           git merge-base --is-ancestor "$expected" HEAD
           git diff --exit-code "$expected" HEAD -- Src/
-          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46318084959 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
+          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46453656890 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
           echo "DIAGNOSTIC_BUILD_SHA=$expected"
       - uses: actions/download-artifact@v8
         with:
           name: issue2365-host-evidence-setup
           repository: YellowNest/Open-Shell-Menu
-          run-id: 46318084959
+          run-id: 46453656890
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run Explorer activation probe
