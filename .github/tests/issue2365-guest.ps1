@@ -232,6 +232,30 @@ function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expec
     $wrappers=@($sample.BandWindows|Where-Object {$_.Visible})
     $hosts=@($sample.Children|Where-Object {$_.Class -eq 'ShellTabWindowClass' -and $_.Parent -eq $top.ToInt64() -and $_.Visible})
     $check=[ordered]@{Label=$label;Expected=$expected;Actual=$actual;Root=$sample.Hwnd;VisibleToolbars=$visible.Count;VisibleWrappers=$wrappers.Count;VisibleHosts=$hosts.Count;Passed=$false}
+    # WS_VISIBLE does not imply an unobscured tab. Preserve the strict
+    # assertion, but capture actual screen ownership before diagnosing it.
+    $check.HostEvidence=@()
+    foreach($h in $hosts){
+        $e=[ordered]@{Host=$h;Layouts=@();ContentHits=@()}
+        foreach($l in @($sample.AlternateLayout|Where-Object {$_.Host.Handle -eq $h.Handle})){
+            $t=$l.Toolbar
+            $x=[int]($t.Left+($t.Right-$t.Left)/2)
+            $y=[int]($t.Top+($t.Bottom-$t.Top)/2)
+            $hit=[BandProbe]::Hit($x,$y)
+            $e.Layouts+=@{Toolbar=$t;View=$l.View;FitsHost=$l.FitsHost;Separate=$l.SeparateFromContent;Hit=$hit.ToInt64();HitParent=[BandProbe]::GetParent($hit).ToInt64()}
+        }
+        foreach($fraction in @(0.25,0.5,0.75)){
+            $x=[int]($h.Left+($h.Right-$h.Left)*$fraction)
+            $y=[int]($h.Top+($h.Bottom-$h.Top)*0.5)
+            $hit=[BandProbe]::Hit($x,$y)
+            $chain=@()
+            for($ancestor=$hit;$ancestor -ne [IntPtr]::Zero -and $chain.Count -lt 20;$ancestor=[BandProbe]::GetParent($ancestor)){
+                $chain+=@($ancestor.ToInt64())
+            }
+            $e.ContentHits+=@{X=$x;Y=$y;Hit=$hit.ToInt64();Ancestors=$chain;BelongsToHost=($chain -contains $h.Handle)}
+        }
+        $check.HostEvidence+=@($e)
+    }
     if($visible.Count -eq 1 -and $wrappers.Count -eq 1 -and $hosts.Count -eq 1){
         $l=$visible[0]
         $check.Host=$l.Host.Handle

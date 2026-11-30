@@ -1,1 +1,1 @@
-Validate active tab navigation, mouse input, and HWND cleanup using the verified resize installer.
+Distinguish overlapping visible tab hosts using screen hit ownership while retaining strict tab assertions.
