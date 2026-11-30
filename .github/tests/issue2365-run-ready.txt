@@ -1,1 +1,1 @@
-Distinguish overlapping visible tab hosts using screen hit ownership while retaining strict tab assertions.
+Verify unique screen ownership and per-tab layout, actual navigation and closure; retain raw visibility counts.

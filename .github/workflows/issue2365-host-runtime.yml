@@ -134,7 +134,9 @@ jobs:
           assert t.get('Passed'), t
           checks=t.get('Checks',[])
           assert [c['Label'] for c in checks]==['FIRST','SECOND','SWITCH_FIRST','FIRST_UP','SWITCH_SECOND','SECOND_UP','CLOSE_SECOND'], t
-          assert all(c['Passed'] and c['Actual']==c['Expected'] and c['VisibleToolbars']==c['VisibleWrappers']==c['VisibleHosts']==1 for c in checks), t
+          assert all(c['Passed'] and c['Actual']==c['Expected'] and c['ActiveHosts']==c['ScreenToolbars']==1 and c['HostLayoutValid'] and c['VisibleToolbars']==c['VisibleWrappers']==c['VisibleHosts'] for c in checks), t
+          assert all(c['VisibleHosts']==n for c,n in zip(checks,[1,2,2,2,2,2,1])), t
+          assert all(sum(e['ToolbarOwnHits'] for e in c['HostEvidence'])==5 for c in checks), t
           clicks=t.get('Clicks',[])
           assert len(clicks)==2 and all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in clicks), t
           closed=t.get('ClosedHandles',[])

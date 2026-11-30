@@ -256,12 +256,37 @@ function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expec
         }
         $check.HostEvidence+=@($e)
     }
-    if($visible.Count -eq 1 -and $wrappers.Count -eq 1 -and $hosts.Count -eq 1){
-        $l=$visible[0]
-        $check.Host=$l.Host.Handle
+    # Each native tab retains WS_VISIBLE even when covered by its sibling.
+    # Require one screen-owning host, one toolbar per host, and no exposed
+    # inactive toolbar at any sampled position. Keep all raw counts.
+    $active=@($check.HostEvidence|Where-Object {@($_.ContentHits|Where-Object {$_.BelongsToHost}).Count -eq 3})
+    $check.ActiveHosts=$active.Count
+    $check.HostLayoutValid=$true
+    $check.ScreenToolbars=0
+    foreach($e in $check.HostEvidence){
+        $layouts=@($e.Layouts)
+        $ownedWrappers=@($wrappers|Where-Object {$_.Parent -eq $e.Host.Handle})
+        if($layouts.Count -ne 1 -or $ownedWrappers.Count -ne 1){$check.HostLayoutValid=$false;continue}
+        $l=$layouts[0]
+        if(-not $l.FitsHost -or -not $l.Separate -or $l.Toolbar.Parent -ne $ownedWrappers[0].Handle -or ($l.Toolbar.Right-$l.Toolbar.Left) -ne ($e.Host.Right-$e.Host.Left)){$check.HostLayoutValid=$false}
+        $hits=0
+        foreach($fraction in @(0.03,0.25,0.5,0.75,0.97)){
+            $x=[int]($l.Toolbar.Left+($l.Toolbar.Right-$l.Toolbar.Left)*$fraction)
+            $y=[int](($l.Toolbar.Top+$l.Toolbar.Bottom)/2)
+            if([BandProbe]::Hit($x,$y).ToInt64() -eq $l.Toolbar.Handle){$hits++}
+        }
+        $e.ToolbarOwnHits=$hits
+        if($hits -gt 0){$check.ScreenToolbars++}
+        $isActive=($active.Count -eq 1 -and $e.Host.Handle -eq $active[0].Host.Handle)
+        if($isActive -and $hits -ne 5){$check.HostLayoutValid=$false}
+        if(-not $isActive -and ($hits -ne 0 -or @($e.ContentHits|Where-Object {$_.BelongsToHost}).Count -ne 0)){$check.HostLayoutValid=$false}
+    }
+    if($active.Count -eq 1 -and $check.ScreenToolbars -eq 1 -and $check.HostLayoutValid -and $visible.Count -eq $hosts.Count -and $wrappers.Count -eq $hosts.Count){
+        $l=$active[0].Layouts[0]
+        $check.Host=$active[0].Host.Handle
         $check.Toolbar=$l.Toolbar.Handle
         $check.Wrapper=$l.Toolbar.Parent
-        $check.Passed=($actual -eq $expected -and $sample.Hwnd -eq $top.ToInt64() -and $l.Host.Handle -eq $hosts[0].Handle -and $l.Toolbar.Parent -eq $wrappers[0].Handle -and $l.FitsHost -and $l.SeparateFromContent -and ($l.Toolbar.Right-$l.Toolbar.Left) -eq ($l.Host.Right-$l.Host.Left))
+        $check.Passed=($actual -eq $expected -and $sample.Hwnd -eq $top.ToInt64())
     }
     return $check
 }
