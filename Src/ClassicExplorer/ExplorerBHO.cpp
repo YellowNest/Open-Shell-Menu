@@ -1459,6 +1459,7 @@ HRESULT STDMETHODCALLTYPE CExplorerBHO::SetSite( IUnknown *pUnkSite )
 	else
 	{
 		// unhook
+		ClearAlternateBand();
 		m_bProbedAlternateBand=false;
 		GetTlsData()->bho=NULL;
 		if (m_Hook)
@@ -1527,10 +1528,10 @@ void CExplorerBHO::ClearComboItems( void )
 	}
 }
 
-// Diagnostic branch: test an alternative host without changing Explorer's layout.
+// Diagnostic branch: reserve one toolbar row only after the tab host is laid out.
 void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 {
-	if (m_bProbedAlternateBand || !pView || !m_TopWindow)
+	if (m_bProbedAlternateBand || !pView || !m_TopWindow || !m_pBrowser || !m_pWebBrowser)
 		return;
 	wchar_t path[MAX_PATH];
 	DWORD len=GetTempPathW(_countof(path),path);
@@ -1558,19 +1559,112 @@ void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 		return;
 
 	m_bProbedAlternateBand=true;
+	m_AlternateHost=host;
 	ExplorerBandProbe("BHO alternate host",S_OK,host);
-	CBandWindow band;
-	band.Create(host,NULL,NULL,WS_CHILD);
-	if (!band.IsWindow())
+	if (!SetWindowSubclass(host,AlternateHostProc,(UINT_PTR)this,0))
 	{
-		ExplorerBandProbe("BHO alternate band creation",E_FAIL,host);
+		m_AlternateHost=NULL;
 		return;
 	}
-	HWND toolbar=band.GetToolbar();
-	hr=IsWindow(toolbar) && ::SendMessage(toolbar,TB_BUTTONCOUNT,0,0)>0?S_OK:E_FAIL;
-	ExplorerBandProbe("BHO alternate toolbar",hr,toolbar);
-	band.DestroyWindow();
-	band.Clear();
+	// The initial document event occurs before ShellTabWindowClass has a size.
+	m_AlternateTicks=0;
+	if (!SetTimer(host,(UINT_PTR)this,250,NULL))
+		ClearAlternateBand();
+}
+
+bool CExplorerBHO::LayoutAlternateBand( void )
+{
+	HWND host=m_AlternateHost;
+	if (!IsWindowVisible(host))
+		return false;
+	HWND view=FindWindowEx(host,NULL,L"DUIViewWndClassName",NULL);
+	RECT rc, client;
+	if (!IsWindowVisible(view) || !GetClientRect(host,&client) || !GetWindowRect(view,&rc))
+		return false;
+	MapWindowPoints(NULL,host,(POINT*)&rc,2);
+	// Only the observed layout is supported: a direct content child spanning the tab.
+	if (rc.top!=0 || rc.left!=0 || rc.right!=client.right || rc.bottom>client.bottom || rc.bottom<100)
+		return false;
+
+	CBandWindow *band=new CBandWindow;
+	band->SetBrowsers(m_pBrowser,m_pWebBrowser);
+	band->Create(host,NULL,NULL,WS_CHILD|WS_CLIPSIBLINGS);
+	HWND toolbar=band->GetToolbar();
+	RECT item={};
+	int count=IsWindow(toolbar)?(int)::SendMessage(toolbar,TB_BUTTONCOUNT,0,0):0;
+	if (!band->IsWindow() || count<=0 || !::SendMessage(toolbar,TB_GETITEMRECT,count-1,(LPARAM)&item) || item.bottom<=0 || item.bottom>rc.bottom/2)
+	{
+		ExplorerBandProbe("BHO alternate layout unavailable",E_FAIL,toolbar);
+		if (band->IsWindow()) band->DestroyWindow();
+		band->Clear();
+		delete band;
+		return false;
+	}
+	int height=item.bottom;
+	RECT reserved=rc;
+	reserved.top+=height;
+	if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE))
+	{
+		band->DestroyWindow();
+		band->Clear();
+		delete band;
+		return false;
+	}
+	m_AlternateBand=band;
+	m_AlternateView=view;
+	m_AlternateOriginal=rc;
+	m_AlternateReserved=reserved;
+	::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+	::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+	band->UpdateToolbar();
+	ExplorerBandProbe("BHO alternate toolbar visible",IsWindowVisible(toolbar)?S_OK:E_FAIL,toolbar);
+	return true;
+}
+
+void CExplorerBHO::ClearAlternateBand( void )
+{
+	if (IsWindow(m_AlternateHost))
+	{
+		KillTimer(m_AlternateHost,(UINT_PTR)this);
+		RemoveWindowSubclass(m_AlternateHost,AlternateHostProc,(UINT_PTR)this);
+	}
+	if (m_AlternateBand)
+	{
+		if (m_AlternateBand->IsWindow()) m_AlternateBand->DestroyWindow();
+		m_AlternateBand->Clear();
+		delete m_AlternateBand;
+		m_AlternateBand=NULL;
+	}
+	// Restore only if Explorer has not already changed the layout.
+	RECT rc;
+	if (IsWindow(m_AlternateHost) && IsWindow(m_AlternateView) && GetParent(m_AlternateView)==m_AlternateHost && GetWindowRect(m_AlternateView,&rc))
+	{
+		MapWindowPoints(NULL,m_AlternateHost,(POINT*)&rc,2);
+		if (EqualRect(&rc,&m_AlternateReserved))
+		{
+			const RECT &old=m_AlternateOriginal;
+			SetWindowPos(m_AlternateView,NULL,old.left,old.top,old.right-old.left,old.bottom-old.top,SWP_NOZORDER|SWP_NOACTIVATE);
+		}
+	}
+	m_AlternateHost=m_AlternateView=NULL;
+}
+
+LRESULT CALLBACK CExplorerBHO::AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
+{
+	CExplorerBHO *pThis=(CExplorerBHO*)uIdSubclass;
+	if (uMsg==WM_TIMER && wParam==uIdSubclass)
+	{
+		if (pThis->LayoutAlternateBand() || ++pThis->m_AlternateTicks>=40)
+			KillTimer(hWnd,uIdSubclass);
+		return 0;
+	}
+	if (uMsg==WM_NCDESTROY)
+	{
+		KillTimer(hWnd,uIdSubclass);
+		RemoveWindowSubclass(hWnd,AlternateHostProc,uIdSubclass);
+		pThis->m_AlternateHost=pThis->m_AlternateView=NULL;
+	}
+	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
 }
 
 STDMETHODIMP CExplorerBHO::OnDocumentComplete( IDispatch *pDisp, VARIANT *URL )

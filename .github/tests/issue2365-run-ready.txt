@@ -1,1 +1,1 @@
-Validate alternate tab host diagnostic build 69ee3f27ad5fcd73d897466e610f0a1d158f5d97
+Validate visible alternate toolbar geometry using build 29d9323d8240d29602df0f3d773797a864abbe0c

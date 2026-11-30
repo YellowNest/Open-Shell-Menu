@@ -56,12 +56,23 @@ function Snapshot($window,[string]$label) {
     $list=@($children.ToArray())
     $observedHandles=@()
     foreach($line in @(ReadTrace)){
-        if($line -match ('^pid='+$procId+' tid=\d+ Band (?:GetWindow|GetBandInfo|ShowDW show|ShowDW hide|window created) hr=0x[0-9A-Fa-f]+ hwnd=([0-9A-Fa-f]+) ')){
+        if($line -match ('^pid='+$procId+' tid=\d+ (?:Band (?:GetWindow|GetBandInfo|ShowDW show|ShowDW hide|window created)|BHO alternate toolbar visible) hr=0x00000000 hwnd=([0-9A-Fa-f]+) ')){
             $observedHandles+=[Convert]::ToInt64($Matches[1],16)
         }
     }
     $toolbars=@($list|Where-Object {$_.Class -eq 'ToolbarWindow32' -and $_.Handle -ne 0 -and $observedHandles -contains $_.Handle})
-    $state.Snapshots+=@{Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $layout=@()
+    foreach($toolbar in $toolbars){
+        $wrapper=$list|Where-Object {$_.Handle -eq $toolbar.Parent -and $_.Class -eq 'OpenShell.CBandWindow'}|Select-Object -First 1
+        if(-not $wrapper){continue}
+        $hostWindow=$list|Where-Object {$_.Handle -eq $wrapper.Parent -and $_.Class -eq 'ShellTabWindowClass'}|Select-Object -First 1
+        if(-not $hostWindow){continue}
+        $view=$list|Where-Object {$_.Parent -eq $hostWindow.Handle -and $_.Class -eq 'DUIViewWndClassName' -and $_.Visible}|Select-Object -First 1
+        $fits=($toolbar.Visible -and $wrapper.Visible -and $hostWindow.Visible -and $toolbar.Right -gt $toolbar.Left -and $toolbar.Bottom -gt $toolbar.Top -and $toolbar.Left -ge $hostWindow.Left -and $toolbar.Top -ge $hostWindow.Top -and $toolbar.Right -le $hostWindow.Right -and $toolbar.Bottom -le $hostWindow.Bottom)
+        $separate=($null -ne $view -and $toolbar.Bottom -le $view.Top -and $view.Right -gt $view.Left -and $view.Bottom -gt $view.Top)
+        $layout+=@{Toolbar=$toolbar;Host=$hostWindow;View=$view;FitsHost=$fits;SeparateFromContent=$separate}
+    }
+    $state.Snapshots+=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
 }
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
@@ -155,7 +166,7 @@ public static class BandProbe {
     $shell=New-Object -ComObject Shell.Application
     foreach($folder in @('C:\Windows','C:\Users')){
         $window=WaitFolder $shell $folder
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 12
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
         $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}
@@ -168,7 +179,7 @@ public static class BandProbe {
         }
         $state.Calls+=@($call)
         Publish 'EXPLICIT_ACTIVATION_RETURNED'
-        Start-Sleep -Seconds 5
+        Start-Sleep -Seconds 12
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
     }
@@ -179,40 +190,8 @@ public static class BandProbe {
     $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
     $state.Observation=if($state.VisibleBands -gt 0){'BAND_VISIBLE'}elseif(@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}).Count -gt 0){'BAND_FOUND_NOT_VISIBLE'}else{'BAND_VISIBILITY_UNCONFIRMED'}
-    # Keep the activation result available even if event log enumeration stalls.
-    Publish 'ACTIVATION_EVIDENCE_READY'
-    $state.CrashEvents=@()
-    $state.CrashQueryStatus='NOT_COMPLETED'
-    $eventScript=@'
-$ErrorActionPreference='Stop'
-try {
-    Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1002;StartTime=[datetime]::Parse('__SINCE__')} |
-        Where-Object {$_.Message -match 'explorer.exe'} | ForEach-Object Message
-} catch {
-    if($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*'){throw}
-}
-'@
-    $eventScript=$eventScript.Replace('__SINCE__',$since.ToUniversalTime().ToString('o'))
-    $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($eventScript))
-    try {
-        $eventProc=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList "-NoProfile -NonInteractive -EncodedCommand $encoded" -RedirectStandardOutput C:\OEM\issue2365-events.log -RedirectStandardError C:\OEM\issue2365-events-error.log -PassThru -WindowStyle Hidden
-        if($eventProc.WaitForExit(20000)){
-            $state.CrashQueryExit=$eventProc.ExitCode
-            if($eventProc.ExitCode -eq 0){
-                $state.CrashEvents=@(Get-Content -LiteralPath C:\OEM\issue2365-events.log)
-                $state.CrashQueryStatus='COMPLETE'
-            }else{
-                $state.CrashQueryStatus='FAILED'
-                $state.CrashQueryError=@(Get-Content -LiteralPath C:\OEM\issue2365-events-error.log)
-            }
-        }else{
-            $state.CrashQueryStatus='TIMEOUT'
-            $eventProc.Kill()
-        }
-    }catch{
-        $state.CrashQueryStatus='FAILED'
-        $state.CrashQueryError=$_.Exception.Message
-    }
+    $state.VisibleSeparateLayouts=@($state.Snapshots|ForEach-Object {$_.AlternateLayout}|Where-Object {$_.FitsHost -and $_.SeparateFromContent}).Count
+    $state.CrashQueryStatus='NOT_RUN_LAYOUT_ONLY'
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
