@@ -1655,10 +1655,11 @@ void CExplorerBHO::ClearAlternateBand( void )
 	}
 	if (m_AlternateBand)
 	{
-		if (m_AlternateBand->IsWindow()) m_AlternateBand->DestroyWindow();
-		m_AlternateBand->Clear();
-		delete m_AlternateBand;
+		CBandWindow *band=m_AlternateBand;
 		m_AlternateBand=NULL;
+		if (band->IsWindow()) band->DestroyWindow();
+		band->Clear();
+		delete band;
 	}
 	// Restore only if Explorer has not already changed the layout.
 	RECT rc;
@@ -1690,6 +1691,8 @@ LRESULT CALLBACK CExplorerBHO::AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM w
 		KillTimer(hWnd,uIdSubclass);
 		RemoveWindowSubclass(hWnd,AlternateHostProc,uIdSubclass);
 		pThis->m_AlternateHost=pThis->m_AlternateView=NULL;
+		pThis->ClearAlternateBand();
+		pThis->m_bProbedAlternateBand=false;
 	}
 	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
 }
@@ -1725,6 +1728,8 @@ STDMETHODIMP CExplorerBHO::OnDocumentComplete( IDispatch *pDisp, VARIANT *URL )
 		if (pView)
 		{
 			ProbeAlternateBand(pView);
+			if (m_AlternateBand && m_AlternateBand->IsWindow())
+				m_AlternateBand->UpdateToolbar();
 			CComQIPtr<IFolderView> pFolderView(pView);
 			if (pFolderView)
 			{
@@ -1845,6 +1850,18 @@ STDMETHODIMP CExplorerBHO::OnDocumentComplete( IDispatch *pDisp, VARIANT *URL )
 		SendMessage(m_Status8,SB_SETTEXT,PART_ZONE,(LPARAM)text);
 		SendMessage(m_Status8,SB_SETICON,PART_ZONE,(LPARAM)hIcon);
 
+	}
+	return S_OK;
+}
+
+STDMETHODIMP CExplorerBHO::OnCommandStateChange( long Command, VARIANT_BOOL Enable )
+{
+	if (m_AlternateBand && m_AlternateBand->IsWindow())
+	{
+		if (Command==CSC_NAVIGATEFORWARD)
+			m_AlternateBand->EnableButton(CBandWindow::ID_GOFORWARD,Enable?true:false);
+		if (Command==CSC_NAVIGATEBACK)
+			m_AlternateBand->EnableButton(CBandWindow::ID_GOBACK,Enable?true:false);
 	}
 	return S_OK;
 }
