@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@()}
+$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@()}
 $roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
@@ -74,6 +74,46 @@ function Snapshot($window,[string]$label) {
     }
     $state.Snapshots+=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
 }
+function TestUpButton($window,[string]$folder) {
+    $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false}
+    try {
+        $sample=$state.Snapshots[-1]
+        $layout=$sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent}|Select-Object -First 1
+        Require ($null -ne $layout) 'No verified alternate toolbar to click'
+        $toolbar=[IntPtr][long]$layout.Toolbar.Handle
+        $top=[IntPtr][long]$sample.Hwnd
+        $record.ToolbarHwnd=$toolbar.ToInt64()
+        $record.Before=[string]$window.Document.Folder.Self.Path
+        Require ($record.Before -eq $folder) 'Unexpected source folder'
+        # The test profile contains exactly one button, command 1, bound to Up.
+        Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 1) 'Expected exactly one test toolbar button'
+        Require ([BandProbe]::ToolbarQuery($toolbar,0x409,1) -ne 0) 'Up button disabled'
+        Require ([BandProbe]::ToolbarQuery($toolbar,0x419,1) -eq 0) 'Unexpected toolbar button index'
+        $size=[BandProbe]::ToolbarQuery($toolbar,0x43A,0)
+        $width=$size -band 65535
+        $height=($size -shr 16) -band 65535
+        Require ($width -gt 0 -and $height -gt 0 -and $width -le ($layout.Toolbar.Right-$layout.Toolbar.Left) -and $height -le ($layout.Toolbar.Bottom-$layout.Toolbar.Top)) 'Invalid button geometry'
+        [void][BandProbe]::SetForegroundWindow($top)
+        Start-Sleep -Milliseconds 500
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer is not foreground'
+        $x=[int]($layout.Toolbar.Left+[Math]::Floor($width/2))
+        $y=[int]($layout.Toolbar.Top+[Math]::Floor($height/2))
+        Require ([BandProbe]::Hit($x,$y) -eq $toolbar) 'Button center is not on the verified toolbar'
+        $record.Click=@{X=$x;Y=$y;Width=$width;Height=$height}
+        Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move test cursor'
+        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        for($i=0;$i -lt 20;$i++){
+            Start-Sleep -Milliseconds 500
+            $record.After=[string]$window.Document.Folder.Self.Path
+            if($record.After -eq $record.Expected){break}
+        }
+        $record.Passed=($record.After -eq $record.Expected)
+        if(-not $record.Passed){$record.Error='Click did not navigate to the parent folder'}
+    }catch{$record.Error=$_.Exception.Message}
+    $state.NavigationTests+=@($record)
+    Publish 'NAVIGATION_TEST_RECORDED'
+}
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -106,6 +146,20 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
+    [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    public static IntPtr Hit(int x,int y) {return WindowFromPoint(new Point {X=x,Y=y});}
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
+    [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+    public static long ToolbarQuery(IntPtr hwnd,uint msg,uint wp) {
+        UIntPtr result;
+        if(SendMessageTimeout(hwnd,msg,new UIntPtr(wp),IntPtr.Zero,2,2000,out result)==IntPtr.Zero)
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return unchecked((long)result.ToUInt64());
+    }
 }
 '@
     $reg=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
@@ -152,7 +206,11 @@ public static class BandProbe {
     }
     Publish 'COM_SERVERS_VERIFIED'
     $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
-    if(Test-Path $settings){Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue}
+    New-Item -Path $settings -Force|Out-Null
+    Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
+    $testItems=[string[]]@('Items=UpItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3')
+    New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value $testItems -Force|Out-Null
+    $state.TestToolbarItems=@($testItems)
     $since=Get-Date
     Publish 'RESTARTING_EXPLORER'
     $sessionId=(Get-Process -Id $PID).SessionId
@@ -182,6 +240,7 @@ public static class BandProbe {
         Start-Sleep -Seconds 12
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
+        TestUpButton $window $folder
     }
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)

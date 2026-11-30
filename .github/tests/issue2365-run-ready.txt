@@ -1,1 +1,1 @@
-Validate visible alternate toolbar geometry using build 29d9323d8240d29602df0f3d773797a864abbe0c
+Verify actual Up toolbar click using the existing layout diagnostic installer.
