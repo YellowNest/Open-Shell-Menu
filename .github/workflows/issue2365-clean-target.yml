@@ -1,4 +1,4 @@
-name: Issue 2365 Clean Candidate 26H2 Validation
+name: Issue 2365 26H2 Toolbar Flicker Investigation
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-clean-runtime
+      - research/issue-2365-flicker-probe
     paths:
       - '.github/tests/issue2365-clean-target-ready.txt'
 
@@ -83,7 +83,7 @@ jobs:
           mv "${installers[0]}" "$ROOT/shared/setup.exe"
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
           sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}' > "$ROOT/shared/installer.sha256"
-          cat "$ROOT/shared/installer.sha256"
+          grep -Fx 16a806e4ea8d9bfec4598280623de186e3bd97c6d1a12e3c63a50e61118f5324 "$ROOT/shared/installer.sha256"
           df -h "$ROOT"
           free -h
           image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
@@ -185,6 +185,30 @@ jobs:
           assert [c['Command'] for c in h['Clicks']]==[2,3], h
           assert all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in h['Clicks']), h
           print('BACK_FORWARD_MOUSE_PASS (26H2 clean candidate)')
+          # Diagnostic completeness is distinct from a functional pass.
+          f=r.get('FlickerProbe',{})
+          actions=f.get('Actions',[])
+          print('FLICKER_PROBE_STATUS',f.get('Completed'),f.get('Error'))
+          assert f.get('Completed'),f.get('Error')
+          assert [a['Mode'] for a in actions]==['IDLE','SELECT','OPEN'],actions
+          for a in actions:
+            rows=[dict(zip(f['Columns'].split(','),s.split(','))) for s in a['Samples']]
+            assert all(len(s.split(','))==len(f['Columns'].split(',')) for s in a['Samples'])
+            assert a['Actual']==a['Expected'],a['Mode']
+            assert len(a['ClickMs'])=={'IDLE':0,'SELECT':1,'OPEN':2}[a['Mode']]
+            valid=[x for x in rows if int(x['foreground'])==f['Top']]
+            baseline=[x for x in valid if int(x['end_ms'])<350]
+            assert len(baseline)>=5 and all(x['hit_kind']=='toolbar' and x['toolbar_visible']=='1' and int(x['distinct_valid_colors'])>=3 for x in baseline), (a['Mode'],'invalid pixel/hit baseline')
+            elapsed=[int(x['start_ms']) for x in rows]
+            gaps=[b-a for a,b in zip(elapsed,elapsed[1:])]
+            print('FLICKER_SAMPLE_SUMMARY',a['Mode'],'count',len(rows),'foreground_samples',len(valid),'max_gap_ms',max(gaps),'click_ms',a['ClickMs'])
+            unusual=[x for x in valid if x['toolbar_visible']!='1' or x['wrapper_visible']!='1' or x['hit_kind']!='toolbar' or int(x['distinct_valid_colors'])<=2]
+            for x in unusual:
+              print('FLICKER_ANOMALY',a['Mode'],{k:v for k,v in x.items() if k!='pixels'})
+            if max(gaps)>80 or len(valid)<len(rows)*0.95:
+              print('FLICKER_COVERAGE_LIMITED',a['Mode'])
+            print('FLICKER_OBSERVED_SAMPLES',a['Mode'],len(unusual))
+          print('FLICKER_CAPTURE_COMPLETE (diagnostic, not a fix or no-flicker assertion)')
           PY
       - name: Collect evidence
         if: always()
@@ -205,7 +229,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: issue2365-clean-target-evidence
+          name: issue2365-flicker-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

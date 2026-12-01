@@ -420,6 +420,91 @@ function TestTabs($window) {
     $state.TabTests+=@($record)
     Publish 'TAB_TEST_RECORDED'
 }
+
+# Capture the transition itself, not only the settled layout. This is diagnostic:
+# a non-reproduction is not evidence that the physical-machine report is fixed.
+function FindFlickerFolderPoint([IntPtr]$top,[IntPtr]$host) {
+    $root=[System.Windows.Automation.AutomationElement]::FromHandle($top)
+    $nameCondition=New-Object System.Windows.Automation.PropertyCondition -ArgumentList @([System.Windows.Automation.AutomationElement]::NameProperty,'ChildFolder')
+    $matches=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$nameCondition)
+    $view=[BandProbe]::FindWindowEx($host,[IntPtr]::Zero,'DUIViewWndClassName',$null)
+    foreach($item in $matches) {
+        if($item.Current.IsOffscreen){continue}
+        $r=$item.Current.BoundingRectangle
+        if($r.Width -le 0 -or $r.Height -le 0){continue}
+        $x=[int]($r.Left+$r.Width/2)
+        $y=[int]($r.Top+$r.Height/2)
+        $hit=[BandProbe]::Hit($x,$y)
+        if($view -ne [IntPtr]::Zero -and ($hit -eq $view -or [BandProbe]::IsChild($view,$hit)) -and [BandProbe]::GetAncestor($hit,2) -eq $top) {
+            return @{X=$x;Y=$y;Hit=$hit.ToInt64();View=$view.ToInt64()}
+        }
+    }
+    throw 'ChildFolder is not a visible hit-tested Explorer content item'
+}
+function TestFlicker($window) {
+    $record=[ordered]@{
+        Completed=$false;Actions=@();
+        Columns='start_ms,end_ms,foreground,toolbar_exists,toolbar_visible,wrapper_visible,view_hwnd,view_visible,view_rect,toolbar_rect,hit_hwnd,hit_kind,distinct_valid_colors,pixels'
+    }
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $keys=New-Object -ComObject WScript.Shell
+        $top=[IntPtr][long]$window.HWND
+        ActivateTestExplorer $top
+        $parent='C:\Users\Public\Documents\Issue2365Flicker'
+        $child=Join-Path $parent 'ChildFolder'
+        New-Item -Path $child -ItemType Directory -Force|Out-Null
+        New-Item -Path (Join-Path $child 'probe.txt') -ItemType File -Force|Out-Null
+        SetActiveTabPath $keys $top $parent
+        $check=CheckActiveTab $window $keys $top 'FLICKER_START' $parent
+        Require $check.Passed 'Flicker probe starting layout invalid'
+        $host=[IntPtr][long]$check.Host
+        $toolbar=[IntPtr][long]$check.Toolbar
+        $record.Top=$top.ToInt64()
+        $record.Host=$host.ToInt64()
+        $record.Toolbar=$toolbar.ToInt64()
+        foreach($mode in @('IDLE','SELECT','OPEN')) {
+            $point=FindFlickerFolderPoint $top $host
+            $a=[ordered]@{Mode=$mode;Point=$point;ClickMs=@();Samples=@()}
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before flicker sample'
+            Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to folder'
+            Start-Sleep -Milliseconds 250
+            $sampler=[BandProbe+FlickerSampler]::new($top,$host,$toolbar,3000)
+            try {
+                Start-Sleep -Milliseconds 500
+                if($mode -ne 'IDLE'){
+                    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before folder click'
+                    Require ([BandProbe]::Hit($point.X,$point.Y).ToInt64() -eq $point.Hit) 'Folder hit target changed before click'
+                    $a.ClickMs+=@($sampler.Elapsed)
+                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                    if($mode -eq 'OPEN'){
+                        Start-Sleep -Milliseconds 90
+                        $a.ClickMs+=@($sampler.Elapsed)
+                        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                    }
+                }
+            }finally{
+                $a.Samples=@($sampler.Finish())
+                $record.Actions+=@($a)
+            }
+            Require ($a.Samples.Count -ge 20) 'Insufficient screen sampling'
+            $expected=if($mode -eq 'OPEN'){$child}else{$parent}
+            $a.Expected=$expected
+            $a.Actual=ReadActiveTabPath $keys $top
+            Require ($a.Actual -eq $expected) ('Unexpected path after '+$mode+': '+$a.Actual)
+            Publish ('FLICKER_'+$mode+'_RECORDED')
+        }
+        $record.Completed=$true
+    }catch{
+        $record.Error=$_.Exception.Message
+        $record.FailureLine=$_.InvocationInfo.ScriptLineNumber
+    }
+    $state.FlickerProbe=$record
+    Publish 'FLICKER_PROBE_RECORDED'
+}
+
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -532,6 +617,84 @@ public static class BandProbe {
             CloseHandle(process);
         }
     }
+
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string cls,string title);
+    [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent,IntPtr child);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc,int x,int y);
+    public sealed class FlickerSampler {
+        readonly IntPtr top,host,toolbar,wrapper;
+        readonly int duration;
+        readonly Point[] points;
+        readonly Point hitPoint;
+        readonly System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
+        readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
+        readonly System.Threading.Thread thread;
+        readonly System.Threading.ManualResetEvent ready = new System.Threading.ManualResetEvent(false);
+        Exception error;
+        public FlickerSampler(IntPtr top,IntPtr host,IntPtr toolbar,int duration) {
+            this.top=top;this.host=host;this.toolbar=toolbar;this.wrapper=GetParent(toolbar);this.duration=duration;
+            Rect tr;
+            if(!GetWindowRect(toolbar,out tr) || !IsWindowVisible(toolbar)) throw new InvalidOperationException("No visible baseline toolbar");
+            var list=new System.Collections.Generic.List<Point>();
+            for(uint i=0;i<3;i++) {
+                Rect r=ButtonRect(toolbar,i);
+                for(int yy=1;yy<=3;yy++)
+                    for(int xx=1;xx<=3;xx++)
+                        list.Add(ScreenPoint(toolbar,r.Left+(r.Right-r.Left)*xx/4,r.Top+(r.Bottom-r.Top)*yy/4));
+            }
+            points=list.ToArray();
+            hitPoint=ScreenPoint(toolbar,(tr.Right-tr.Left)*3/4,(tr.Bottom-tr.Top)/2);
+            if(Hit(hitPoint.X,hitPoint.Y)!=toolbar) throw new InvalidOperationException("Baseline toolbar hit failed");
+            thread=new System.Threading.Thread(Run);
+            thread.IsBackground=true;
+            thread.Start();
+            if(!ready.WaitOne(5000)) throw new TimeoutException("Sampler did not start");
+        }
+        public long Elapsed {get{return clock.ElapsedMilliseconds;}}
+        static string Bounds(IntPtr h) {
+            Rect r;
+            return GetWindowRect(h,out r)?String.Format("{0}:{1}:{2}:{3}",r.Left,r.Top,r.Right,r.Bottom):"-";
+        }
+        void Run() {
+            IntPtr dc=IntPtr.Zero;
+            try {
+                dc=GetDC(IntPtr.Zero);
+                if(dc==IntPtr.Zero) throw new InvalidOperationException("Screen DC unavailable");
+                clock.Start();
+                while(clock.ElapsedMilliseconds<duration) {
+                    long start=clock.ElapsedMilliseconds;
+                    IntPtr v=FindWindowEx(host,IntPtr.Zero,"DUIViewWndClassName",null);
+                    IntPtr h=Hit(hitPoint.X,hitPoint.Y);
+                    string hitKind=h==toolbar?"toolbar":(v!=IntPtr.Zero&&(h==v||IsChild(v,h))?"view":"other");
+                    var colors=new System.Collections.Generic.HashSet<uint>();
+                    var pixels=new StringBuilder();
+                    foreach(Point p in points) {
+                        uint color=GetPixel(dc,p.X,p.Y);
+                        if(color!=0xffffffff) colors.Add(color);
+                        if(pixels.Length>0) pixels.Append(':');
+                        pixels.Append(color.ToString("X8"));
+                    }
+                    rows.Add(String.Join(",",new string[]{
+                        start.ToString(),clock.ElapsedMilliseconds.ToString(),GetForegroundWindow().ToInt64().ToString(),
+                        IsWindow(toolbar)?"1":"0",IsWindowVisible(toolbar)?"1":"0",IsWindowVisible(wrapper)?"1":"0",
+                        v.ToInt64().ToString(),IsWindowVisible(v)?"1":"0",Bounds(v),Bounds(toolbar),
+                        h.ToInt64().ToString(),hitKind,colors.Count.ToString(),pixels.ToString()
+                    }));
+                    ready.Set();
+                    System.Threading.Thread.Sleep(12);
+                }
+            }catch(Exception e){error=e;}
+            finally{ready.Set();if(dc!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,dc);}
+        }
+        public string[] Finish() {
+            if(!thread.Join(duration+5000)) throw new TimeoutException("Sampler did not finish");
+            if(error!=null) throw new InvalidOperationException("Screen sampler failed",error);
+            return rows.ToArray();
+        }
+    }
+
     public static long ToolbarQuery(IntPtr hwnd,uint msg,uint wp) {
         UIntPtr result;
         if(SendMessageTimeout(hwnd,msg,new UIntPtr(wp),IntPtr.Zero,2,2000,out result)==IntPtr.Zero)
@@ -644,6 +807,7 @@ public static class BandProbe {
     }
     TestHistory $window
     TestTabs $window
+    TestFlicker $window
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'
