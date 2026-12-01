@@ -455,7 +455,6 @@ function TestFlicker($window) {
         $parent='C:\Users\Public\Documents\Issue2365Flicker'
         $child=Join-Path $parent 'ChildFolder'
         New-Item -Path $child -ItemType Directory -Force|Out-Null
-        New-Item -Path (Join-Path $child 'probe.txt') -ItemType File -Force|Out-Null
         SetActiveTabPath $keys $top $parent
         $check=CheckActiveTab $window $keys $top 'FLICKER_START' $parent
         Require $check.Passed 'Flicker probe starting layout invalid'
@@ -464,20 +463,26 @@ function TestFlicker($window) {
         $record.Top=$top.ToInt64()
         $record.Host=$tabHostHwnd.ToInt64()
         $record.Toolbar=$toolbar.ToInt64()
-        foreach($mode in @('IDLE','SELECT','OPEN')) {
+        foreach($mode in @('IDLE','SELECT','OPEN','REFRESH')) {
             $point=$null
-            for($attempt=0;$attempt -lt 10;$attempt++){
-                try{$point=FindFlickerFolderPoint $top $tabHostHwnd;break}catch{if($attempt -eq 9){throw};Start-Sleep -Milliseconds 500}
+            if($mode -ne 'REFRESH'){
+                for($attempt=0;$attempt -lt 10;$attempt++){
+                    try{$point=FindFlickerFolderPoint $top $tabHostHwnd;break}catch{if($attempt -eq 9){throw};Start-Sleep -Milliseconds 500}
+                }
+                Require ($null -ne $point) 'No verified content item'
             }
-            Require ($null -ne $point) 'No verified content item'
             $a=[ordered]@{Mode=$mode;Point=$point;ClickMs=@();Samples=@()}
             Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before flicker sample'
-            Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to folder'
+            if($null -ne $point){Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to folder'}
             Start-Sleep -Milliseconds 250
             $sampler=[BandProbe+FlickerSampler]::new($top,$tabHostHwnd,$toolbar,3000)
             try {
                 Start-Sleep -Milliseconds 500
-                if($mode -ne 'IDLE'){
+                if($mode -eq 'REFRESH'){
+                    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before refresh'
+                    $a.ClickMs+=@($sampler.Elapsed)
+                    $keys.SendKeys('{F5}')
+                }elseif($mode -ne 'IDLE'){
                     Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before folder click'
                     Require ([BandProbe]::Hit($point.X,$point.Y).ToInt64() -eq $point.Hit) 'Folder hit target changed before click'
                     $a.ClickMs+=@($sampler.Elapsed)
@@ -497,7 +502,7 @@ function TestFlicker($window) {
                 $record.Actions+=@($a)
             }
             Require ($a.Samples.Count -ge 20) 'Insufficient independent geometry sampling'
-            $expected=if($mode -eq 'OPEN'){$child}else{$parent}
+            $expected=if($mode -in @('OPEN','REFRESH')){$child}else{$parent}
             $a.Expected=$expected
             $a.Actual=ReadActiveTabPath $keys $top
             Require ($a.Actual -eq $expected) ('Unexpected path after '+$mode+': '+$a.Actual)

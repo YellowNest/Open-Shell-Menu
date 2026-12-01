@@ -1,4 +1,4 @@
-name: Issue 2365 26H2 Toolbar Flicker Investigation
+name: Issue 2365 Event-driven Layout Validation
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-flicker-probe
+      - research/issue-2365-flicker-fix
     paths:
       - '.github/tests/issue2365-clean-target-ready.txt'
 
@@ -20,8 +20,50 @@ jobs:
       - name: Validate diagnostic harness before VM provisioning
         shell: powershell
         run: .github/tests/issue2365-flicker-preflight.ps1
-  native-win11:
+  build-candidate:
     needs: preflight
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - name: Record installer and source identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
+          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
+          $dir=$installers[0].Directory.FullName
+          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
+          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: issue2365-flicker-fix-setup
+          path: |
+            Src/Setup/Final/OpenShellSetup*.exe
+            Src/Setup/Final/installer.sha256
+            Src/Setup/Final/source.sha
+          if-no-files-found: error
+          retention-days: 7
+  native-win11:
+    needs: build-candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -42,29 +84,17 @@ jobs:
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
           export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
-      - name: Confirm exact production candidate installer revision
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          expected=457180fdc92c89d499361fff951e72b303e9005e
-          git cat-file -e "$expected^{commit}" || git fetch origin "$expected"
-          clean=a3f66343af0eedc9ff7bd4e0e9343d3d98bea63a
-          git cat-file -e "$clean^{commit}"
-          git diff --exit-code "$clean" "$expected" -- Src/
-          git diff --exit-code "$clean" HEAD -- Src/
-          git show "$expected:Src/ClassicExplorer/ExplorerBHO.cpp" | sha256sum
-          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/15472148838 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:b000336b5adb49b4f9da7bc65770b0e3ee39363ce7c8b362dea5ac5709a58bb0 false"
-          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46620625659 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
-          echo "CANDIDATE_BUILD_SHA=$expected"
       - uses: actions/download-artifact@v8
         with:
-          name: issue2365-clean-setup
-          repository: YellowNest/Open-Shell-Menu
-          run-id: 46620625659
-          github-token: ${{ github.token }}
+          name: issue2365-flicker-fix-setup
           path: ${{ runner.temp }}/issue2365/shared
+      - name: Confirm candidate source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$(git rev-parse HEAD)"
+          echo "CANDIDATE_BUILD_SHA=$(git rev-parse HEAD)"
       - name: Download verified 26H2 media and servicing packages
         shell: bash
         run: |
@@ -91,8 +121,10 @@ jobs:
           test "${#installers[@]}" -eq 1
           mv "${installers[0]}" "$ROOT/shared/setup.exe"
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
-          sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}' > "$ROOT/shared/installer.sha256"
-          grep -Fx 16a806e4ea8d9bfec4598280623de186e3bd97c6d1a12e3c63a50e61118f5324 "$ROOT/shared/installer.sha256"
+          expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
+          actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
           df -h "$ROOT"
           free -h
           image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
@@ -199,12 +231,13 @@ jobs:
           actions=f.get('Actions',[])
           print('FLICKER_PROBE_STATUS',f.get('Completed'),f.get('Error'))
           assert f.get('Completed'),(f.get('Error'),f.get('FailureLine'),[a.get('Mode') for a in actions])
-          assert [a['Mode'] for a in actions]==['IDLE','SELECT','OPEN'],actions
+          assert [a['Mode'] for a in actions]==['IDLE','SELECT','OPEN','REFRESH'],[a['Mode'] for a in actions]
+          layout_failures=[]
           for a in actions:
             rows=[dict(zip(f['Columns'].split(','),s.split(','))) for s in a['Samples']]
             assert all(len(s.split(','))==len(f['Columns'].split(',')) for s in a['Samples'])
             assert a['Actual']==a['Expected'],a['Mode']
-            assert len(a['ClickMs'])=={'IDLE':0,'SELECT':1,'OPEN':2}[a['Mode']]
+            assert len(a['ClickMs'])=={'IDLE':0,'SELECT':1,'OPEN':2,'REFRESH':1}[a['Mode']]
             valid=[x for x in rows if int(x['foreground'])==f['Top']]
             baseline=[x for x in valid if int(x['end_ms'])<350]
             assert len(baseline)>=5 and all(x['hit_kind']=='toolbar' and x['toolbar_visible']=='1' for x in baseline), (a['Mode'],'invalid geometry baseline')
@@ -219,8 +252,10 @@ jobs:
             for x in unusual:
               print('FLICKER_GEOMETRY_ANOMALY',a['Mode'],x)
             print('FLICKER_GEOMETRY_OBSERVED_SAMPLES',a['Mode'],len(unusual))
-            if max(gaps)>80 or len(valid)<len(rows)*0.95:
-              print('FLICKER_GEOMETRY_COVERAGE_LIMITED',a['Mode'])
+            if max(gaps)>50 or len(valid)!=len(rows):
+              layout_failures.append((a['Mode'],'insufficient geometry coverage',max(gaps),len(valid),len(rows)))
+            if unusual:
+              layout_failures.append((a['Mode'],'overlap or loss of hit ownership',len(unusual)))
             pixels=[dict(zip(f['PixelColumns'].split(','),s.split(','))) for s in a.get('PixelSamples',[])]
             pixel_valid=[x for x in pixels if int(x['foreground'])==f['Top']]
             pixel_base=[x for x in pixel_valid if int(x['end_ms'])<350]
@@ -233,7 +268,8 @@ jobs:
               for x in pixel_valid:
                 if int(x['distinct_valid_colors'])<=2:
                   print('FLICKER_PIXEL_LOW_CONTRAST',a['Mode'],x['start_ms'],x['end_ms'],x['distinct_valid_colors'])
-          print('FLICKER_CAPTURE_COMPLETE (diagnostic, not a fix or no-flicker assertion)')
+          assert not layout_failures,layout_failures
+          print('FLICKER_GEOMETRY_REGRESSION_PASS (sampled navigation and F5)')
           PY
       - name: Collect evidence
         if: always()
@@ -254,7 +290,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: issue2365-flicker-evidence
+          name: issue2365-flicker-fix-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
