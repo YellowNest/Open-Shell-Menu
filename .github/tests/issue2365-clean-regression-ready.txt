@@ -1,0 +1,1 @@
+Validate identical clean installer on Windows 25H2.
