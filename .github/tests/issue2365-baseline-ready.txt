@@ -1,0 +1,1 @@
+Compare unmodified pinned source on the same serviced 26H2 image; record native band HWNDs independently of diagnostic tracing.
