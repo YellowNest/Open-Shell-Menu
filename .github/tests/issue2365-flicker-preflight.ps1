@@ -34,5 +34,6 @@ if($condition.Value -ne 'ChildFolder'){throw 'UI Automation condition mismatch'}
 $definition=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.StringConstantExpressionAst] -and $n.Value -match 'public static class BandProbe'},$true))
 if($definition.Count -ne 1){throw 'Expected exactly one BandProbe definition'}
 Add-Type -TypeDefinition $definition[0].Value -ErrorAction Stop
-if(-not ([BandProbe+FlickerSampler].GetMethod('Finish'))){throw 'Flicker sampler missing'}
+if(-not ([BandProbe+FlickerSampler].GetMethod('FinishPixels'))){throw 'Flicker pixel sampler missing'}
+if(-not [BandProbe]::VerifyStripCapture()){throw 'GDI strip capture failed positive control'}
 Write-Host 'FLICKER_PREFLIGHT_PASS: reserved writes, Windows PowerShell, UIA constructor, native helper compilation'

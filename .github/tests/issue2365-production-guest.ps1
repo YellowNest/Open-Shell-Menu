@@ -444,7 +444,8 @@ function FindFlickerFolderPoint([IntPtr]$top,[IntPtr]$tabHostHwnd) {
 function TestFlicker($window) {
     $record=[ordered]@{
         Completed=$false;Actions=@();
-        Columns='start_ms,end_ms,foreground,toolbar_exists,toolbar_visible,wrapper_visible,view_hwnd,view_visible,view_rect,toolbar_rect,hit_hwnd,hit_kind,distinct_valid_colors,pixels'
+        Columns='start_ms,end_ms,foreground,toolbar_exists,toolbar_visible,wrapper_visible,view_hwnd,view_visible,view_rect,toolbar_rect,hit_hwnd,hit_kind';
+        PixelColumns='start_ms,end_ms,foreground,distinct_valid_colors,pixels'
     }
     try {
         Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -491,9 +492,11 @@ function TestFlicker($window) {
                 }
             }finally{
                 $a.Samples=@($sampler.Finish())
+                $a.PixelSamples=@($sampler.FinishPixels())
+                $a.PixelError=$sampler.PixelError
                 $record.Actions+=@($a)
             }
-            Require ($a.Samples.Count -ge 20) 'Insufficient screen sampling'
+            Require ($a.Samples.Count -ge 20) 'Insufficient independent geometry sampling'
             $expected=if($mode -eq 'OPEN'){$child}else{$parent}
             $a.Expected=$expected
             $a.Actual=ReadActiveTabPath $keys $top
@@ -626,19 +629,76 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern bool IsChild(IntPtr parent,IntPtr child);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
-    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc,int x,int y);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr source);
+    [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+    [DllImport("gdi32.dll")] static extern bool BitBlt(IntPtr dest,int dx,int dy,int width,int height,IntPtr source,int sx,int sy,uint op);
+    [DllImport("gdi32.dll")] static extern bool PatBlt(IntPtr dc,int x,int y,int width,int height,uint op);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
+    [StructLayout(LayoutKind.Sequential)] struct BitmapInfoHeader {
+        public uint Size; public int Width,Height; public ushort Planes,BitCount;
+        public uint Compression,SizeImage; public int XPelsPerMeter,YPelsPerMeter;
+        public uint ClrUsed,ClrImportant;
+    }
+    [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc,ref BitmapInfoHeader info,uint usage,out IntPtr bits,IntPtr section,uint offset);
+    sealed class CaptureStrip : IDisposable {
+        public IntPtr DC;
+        IntPtr bitmap,previous,bits;
+        readonly int width,height;
+        public CaptureStrip(IntPtr source,int width,int height) {
+            this.width=width;this.height=height;
+            try {
+                if(width<=0 || height<=0) throw new ArgumentOutOfRangeException("capture dimensions");
+                DC=CreateCompatibleDC(source);
+                if(DC==IntPtr.Zero) throw new InvalidOperationException("CreateCompatibleDC failed");
+                var info=new BitmapInfoHeader {Size=(uint)Marshal.SizeOf(typeof(BitmapInfoHeader)),Width=width,Height=-height,Planes=1,BitCount=32};
+                bitmap=CreateDIBSection(DC,ref info,0,out bits,IntPtr.Zero,0);
+                if(bitmap==IntPtr.Zero || bits==IntPtr.Zero) throw new InvalidOperationException("CreateDIBSection failed");
+                previous=SelectObject(DC,bitmap);
+                if(previous==IntPtr.Zero || previous==new IntPtr(-1)) throw new InvalidOperationException("SelectObject failed");
+            } catch {Dispose();throw;}
+        }
+        public void Copy(IntPtr source,int x,int y) {
+            if(!BitBlt(DC,0,0,width,height,source,x,y,0x00CC0020u) || !GdiFlush())
+                throw new InvalidOperationException("Screen BitBlt/GdiFlush failed");
+        }
+        public uint Pixel(int x,int y) {
+            if(x<0 || y<0 || x>=width || y>=height) throw new ArgumentOutOfRangeException("pixel coordinate");
+            return unchecked((uint)Marshal.ReadInt32(bits,(y*width+x)*4)) & 0x00ffffffu;
+        }
+        public void Dispose() {
+            if(DC!=IntPtr.Zero && previous!=IntPtr.Zero && previous!=new IntPtr(-1)) SelectObject(DC,previous);
+            if(bitmap!=IntPtr.Zero) DeleteObject(bitmap);
+            if(DC!=IntPtr.Zero) DeleteDC(DC);
+            DC=bitmap=previous=bits=IntPtr.Zero;
+        }
+    }
+    // Real GDI positive control: patterned memory bitmap, nonzero source offset,
+    // top-down DIB and exact pixel values. No interactive runner desktop needed.
+    public static bool VerifyStripCapture() {
+        using(var src=new CaptureStrip(IntPtr.Zero,12,10))
+        using(var dst=new CaptureStrip(IntPtr.Zero,6,6)) {
+            if(!PatBlt(src.DC,0,0,12,10,0x00000042u) || !PatBlt(src.DC,4,3,3,3,0x00FF0062u))
+                return false;
+            dst.Copy(src.DC,2,1);
+            return dst.Pixel(0,0)==0 && dst.Pixel(2,2)==0xffffffu && dst.Pixel(4,4)==0xffffffu && dst.Pixel(5,5)==0;
+        }
+    }
     public sealed class FlickerSampler {
-        readonly IntPtr top,host,toolbar,wrapper;
+        readonly IntPtr host,toolbar,wrapper;
         readonly int duration;
         readonly Point[] points;
         readonly Point hitPoint;
+        readonly int left,topEdge,width,height;
         readonly System.Collections.Generic.List<string> rows = new System.Collections.Generic.List<string>();
+        readonly System.Collections.Generic.List<string> pixelRows = new System.Collections.Generic.List<string>();
         readonly System.Diagnostics.Stopwatch clock = new System.Diagnostics.Stopwatch();
-        readonly System.Threading.Thread thread;
+        readonly System.Threading.Thread geometryThread,pixelThread;
         readonly System.Threading.ManualResetEvent ready = new System.Threading.ManualResetEvent(false);
-        Exception error;
+        Exception error,pixelError;
         public FlickerSampler(IntPtr top,IntPtr host,IntPtr toolbar,int duration) {
-            this.top=top;this.host=host;this.toolbar=toolbar;this.wrapper=GetParent(toolbar);this.duration=duration;
+            this.host=host;this.toolbar=toolbar;this.wrapper=GetParent(toolbar);this.duration=duration;
             Rect tr;
             if(!GetWindowRect(toolbar,out tr) || !IsWindowVisible(toolbar)) throw new InvalidOperationException("No visible baseline toolbar");
             var list=new System.Collections.Generic.List<Point>();
@@ -649,54 +709,82 @@ public static class BandProbe {
                         list.Add(ScreenPoint(toolbar,r.Left+(r.Right-r.Left)*xx/4,r.Top+(r.Bottom-r.Top)*yy/4));
             }
             points=list.ToArray();
+            int minX=points[0].X,maxX=minX,minY=points[0].Y,maxY=minY;
+            foreach(Point q in points) {
+                minX=Math.Min(minX,q.X);maxX=Math.Max(maxX,q.X);
+                minY=Math.Min(minY,q.Y);maxY=Math.Max(maxY,q.Y);
+            }
+            left=minX;topEdge=minY;width=maxX-minX+1;height=maxY-minY+1;
             hitPoint=ScreenPoint(toolbar,(tr.Right-tr.Left)*3/4,(tr.Bottom-tr.Top)/2);
             if(Hit(hitPoint.X,hitPoint.Y)!=toolbar) throw new InvalidOperationException("Baseline toolbar hit failed");
-            thread=new System.Threading.Thread(Run);
-            thread.IsBackground=true;
-            thread.Start();
-            if(!ready.WaitOne(5000)) throw new TimeoutException("Sampler did not start");
+            geometryThread=new System.Threading.Thread(RunGeometry);
+            pixelThread=new System.Threading.Thread(RunPixels);
+            geometryThread.IsBackground=true;pixelThread.IsBackground=true;
+            clock.Start();
+            geometryThread.Start();pixelThread.Start();
+            if(!ready.WaitOne(5000)) throw new TimeoutException("Geometry sampler did not start");
         }
         public long Elapsed {get{return clock.ElapsedMilliseconds;}}
         static string Bounds(IntPtr h) {
             Rect r;
             return GetWindowRect(h,out r)?String.Format("{0}:{1}:{2}:{3}",r.Left,r.Top,r.Right,r.Bottom):"-";
         }
-        void Run() {
-            IntPtr dc=IntPtr.Zero;
+        void RunGeometry() {
             try {
-                dc=GetDC(IntPtr.Zero);
-                if(dc==IntPtr.Zero) throw new InvalidOperationException("Screen DC unavailable");
-                clock.Start();
                 while(clock.ElapsedMilliseconds<duration) {
                     long start=clock.ElapsedMilliseconds;
                     IntPtr v=FindWindowEx(host,IntPtr.Zero,"DUIViewWndClassName",null);
                     IntPtr h=Hit(hitPoint.X,hitPoint.Y);
                     string hitKind=h==toolbar?"toolbar":(v!=IntPtr.Zero&&(h==v||IsChild(v,h))?"view":"other");
-                    var colors=new System.Collections.Generic.HashSet<uint>();
-                    var pixels=new StringBuilder();
-                    foreach(Point p in points) {
-                        uint color=GetPixel(dc,p.X,p.Y);
-                        if(color!=0xffffffff) colors.Add(color);
-                        if(pixels.Length>0) pixels.Append(':');
-                        pixels.Append(color.ToString("X8"));
-                    }
+                    string foreground=GetForegroundWindow().ToInt64().ToString();
+                    string exists=IsWindow(toolbar)?"1":"0",visible=IsWindowVisible(toolbar)?"1":"0",wrapperVisible=IsWindowVisible(wrapper)?"1":"0";
+                    string viewVisible=IsWindowVisible(v)?"1":"0",viewBounds=Bounds(v),toolbarBounds=Bounds(toolbar);
                     rows.Add(String.Join(",",new string[]{
-                        start.ToString(),clock.ElapsedMilliseconds.ToString(),GetForegroundWindow().ToInt64().ToString(),
-                        IsWindow(toolbar)?"1":"0",IsWindowVisible(toolbar)?"1":"0",IsWindowVisible(wrapper)?"1":"0",
-                        v.ToInt64().ToString(),IsWindowVisible(v)?"1":"0",Bounds(v),Bounds(toolbar),
-                        h.ToInt64().ToString(),hitKind,colors.Count.ToString(),pixels.ToString()
+                        start.ToString(),clock.ElapsedMilliseconds.ToString(),foreground,exists,visible,wrapperVisible,
+                        v.ToInt64().ToString(),viewVisible,viewBounds,toolbarBounds,h.ToInt64().ToString(),hitKind
                     }));
                     ready.Set();
                     System.Threading.Thread.Sleep(12);
                 }
             }catch(Exception e){error=e;}
-            finally{ready.Set();if(dc!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,dc);}
+            finally{ready.Set();}
+        }
+        void RunPixels() {
+            IntPtr dc=IntPtr.Zero;
+            try {
+                dc=GetDC(IntPtr.Zero);
+                if(dc==IntPtr.Zero) throw new InvalidOperationException("Screen DC unavailable");
+                using(var strip=new CaptureStrip(dc,width,height)) {
+                    while(clock.ElapsedMilliseconds<duration) {
+                        long start=clock.ElapsedMilliseconds;
+                        string foreground=GetForegroundWindow().ToInt64().ToString();
+                        strip.Copy(dc,left,topEdge);
+                        long end=clock.ElapsedMilliseconds;
+                        var colors=new System.Collections.Generic.HashSet<uint>();
+                        var pixels=new StringBuilder();
+                        foreach(Point q in points) {
+                            uint color=strip.Pixel(q.X-left,q.Y-topEdge);
+                            colors.Add(color);
+                            if(pixels.Length>0) pixels.Append(':');
+                            pixels.Append(color.ToString("X8"));
+                        }
+                        pixelRows.Add(String.Join(",",new string[]{start.ToString(),end.ToString(),foreground,colors.Count.ToString(),pixels.ToString()}));
+                        System.Threading.Thread.Sleep(12);
+                    }
+                }
+            }catch(Exception e){pixelError=e;}
+            finally{if(dc!=IntPtr.Zero)ReleaseDC(IntPtr.Zero,dc);}
         }
         public string[] Finish() {
-            if(!thread.Join(duration+5000)) throw new TimeoutException("Sampler did not finish");
-            if(error!=null) throw new InvalidOperationException("Screen sampler failed",error);
+            if(!geometryThread.Join(duration+5000)) throw new TimeoutException("Geometry sampler did not finish");
+            if(error!=null) throw new InvalidOperationException("Geometry sampler failed",error);
             return rows.ToArray();
         }
+        public string[] FinishPixels() {
+            if(!pixelThread.Join(duration+5000)) throw new TimeoutException("Pixel sampler did not finish");
+            return pixelRows.ToArray();
+        }
+        public string PixelError {get{return pixelError==null?null:pixelError.ToString();}}
     }
 
     public static long ToolbarQuery(IntPtr hwnd,uint msg,uint wp) {

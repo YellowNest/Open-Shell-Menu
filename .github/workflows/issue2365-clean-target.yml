@@ -208,22 +208,31 @@ jobs:
             valid=[x for x in rows if int(x['foreground'])==f['Top']]
             baseline=[x for x in valid if int(x['end_ms'])<350]
             assert len(baseline)>=5 and all(x['hit_kind']=='toolbar' and x['toolbar_visible']=='1' for x in baseline), (a['Mode'],'invalid geometry baseline')
-            pixel_baseline=all(int(x['distinct_valid_colors'])>=3 and 'FFFFFFFF' not in x['pixels'].split(':') for x in baseline)
-            if not pixel_baseline:
-              print('FLICKER_PIXEL_COVERAGE_LIMITED',a['Mode'],'geometry evidence remains valid; no visual conclusion')
             elapsed=[int(x['start_ms']) for x in rows]
             gaps=[b-a for a,b in zip(elapsed,elapsed[1:])]
-            print('FLICKER_SAMPLE_SUMMARY',a['Mode'],'count',len(rows),'foreground_samples',len(valid),'max_gap_ms',max(gaps),'click_ms',a['ClickMs'])
+            print('FLICKER_GEOMETRY_SUMMARY',a['Mode'],'count',len(rows),'foreground_samples',len(valid),'max_gap_ms',max(gaps),'click_ms',a['ClickMs'])
             def overlaps(x):
               if x['view_rect']=='-' or x['toolbar_rect']=='-': return False
               v=list(map(int,x['view_rect'].split(':'))); t=list(map(int,x['toolbar_rect'].split(':')))
               return x['view_visible']=='1' and max(v[0],t[0])<min(v[2],t[2]) and max(v[1],t[1])<min(v[3],t[3])
-            unusual=[x for x in valid if x['toolbar_visible']!='1' or x['wrapper_visible']!='1' or x['hit_kind']!='toolbar' or overlaps(x) or (pixel_baseline and int(x['distinct_valid_colors'])<=2)]
+            unusual=[x for x in valid if x['toolbar_exists']!='1' or x['toolbar_visible']!='1' or x['wrapper_visible']!='1' or x['hit_kind']!='toolbar' or overlaps(x)]
             for x in unusual:
-              print('FLICKER_ANOMALY',a['Mode'],{k:v for k,v in x.items() if k!='pixels'})
+              print('FLICKER_GEOMETRY_ANOMALY',a['Mode'],x)
+            print('FLICKER_GEOMETRY_OBSERVED_SAMPLES',a['Mode'],len(unusual))
             if max(gaps)>80 or len(valid)<len(rows)*0.95:
-              print('FLICKER_COVERAGE_LIMITED',a['Mode'])
-            print('FLICKER_OBSERVED_SAMPLES',a['Mode'],len(unusual))
+              print('FLICKER_GEOMETRY_COVERAGE_LIMITED',a['Mode'])
+            pixels=[dict(zip(f['PixelColumns'].split(','),s.split(','))) for s in a.get('PixelSamples',[])]
+            pixel_valid=[x for x in pixels if int(x['foreground'])==f['Top']]
+            pixel_base=[x for x in pixel_valid if int(x['end_ms'])<350]
+            pixel_gaps=[int(y['start_ms'])-int(x['start_ms']) for x,y in zip(pixels,pixels[1:])]
+            print('FLICKER_PIXEL_SUMMARY',a['Mode'],'count',len(pixels),'max_gap_ms',max(pixel_gaps,default=-1),'error',a.get('PixelError'))
+            pixel_ok=bool(len(pixel_base)>=3 and all(int(x['distinct_valid_colors'])>=3 for x in pixel_base) and pixel_gaps and max(pixel_gaps)<=80 and len(pixel_valid)>=len(pixels)*0.95 and not a.get('PixelError'))
+            if not pixel_ok:
+              print('FLICKER_PIXEL_COVERAGE_LIMITED',a['Mode'],'visual absence cannot be inferred')
+            else:
+              for x in pixel_valid:
+                if int(x['distinct_valid_colors'])<=2:
+                  print('FLICKER_PIXEL_LOW_CONTRAST',a['Mode'],x['start_ms'],x['end_ms'],x['distinct_valid_colors'])
           print('FLICKER_CAPTURE_COMPLETE (diagnostic, not a fix or no-flicker assertion)')
           PY
       - name: Collect evidence
