@@ -1,0 +1,1 @@
+Verify identical production candidate installer on Windows 25H2 without diagnostic marker.
