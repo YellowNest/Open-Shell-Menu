@@ -423,12 +423,12 @@ function TestTabs($window) {
 
 # Capture the transition itself, not only the settled layout. This is diagnostic:
 # a non-reproduction is not evidence that the physical-machine report is fixed.
-function FindFlickerFolderPoint([IntPtr]$top,[IntPtr]$host) {
+function FindFlickerFolderPoint([IntPtr]$top,[IntPtr]$tabHostHwnd) {
     $root=[System.Windows.Automation.AutomationElement]::FromHandle($top)
-    $nameCondition=New-Object System.Windows.Automation.PropertyCondition -ArgumentList @([System.Windows.Automation.AutomationElement]::NameProperty,'ChildFolder')
-    $matches=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$nameCondition)
-    $view=[BandProbe]::FindWindowEx($host,[IntPtr]::Zero,'DUIViewWndClassName',$null)
-    foreach($item in $matches) {
+    $nameCondition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,'ChildFolder')
+    $folderItems=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$nameCondition)
+    $view=[BandProbe]::FindWindowEx($tabHostHwnd,[IntPtr]::Zero,'DUIViewWndClassName',$null)
+    foreach($item in $folderItems) {
         if($item.Current.IsOffscreen){continue}
         $r=$item.Current.BoundingRectangle
         if($r.Width -le 0 -or $r.Height -le 0){continue}
@@ -458,18 +458,22 @@ function TestFlicker($window) {
         SetActiveTabPath $keys $top $parent
         $check=CheckActiveTab $window $keys $top 'FLICKER_START' $parent
         Require $check.Passed 'Flicker probe starting layout invalid'
-        $host=[IntPtr][long]$check.Host
+        $tabHostHwnd=[IntPtr][long]$check.Host
         $toolbar=[IntPtr][long]$check.Toolbar
         $record.Top=$top.ToInt64()
-        $record.Host=$host.ToInt64()
+        $record.Host=$tabHostHwnd.ToInt64()
         $record.Toolbar=$toolbar.ToInt64()
         foreach($mode in @('IDLE','SELECT','OPEN')) {
-            $point=FindFlickerFolderPoint $top $host
+            $point=$null
+            for($attempt=0;$attempt -lt 10;$attempt++){
+                try{$point=FindFlickerFolderPoint $top $tabHostHwnd;break}catch{if($attempt -eq 9){throw};Start-Sleep -Milliseconds 500}
+            }
+            Require ($null -ne $point) 'No verified content item'
             $a=[ordered]@{Mode=$mode;Point=$point;ClickMs=@();Samples=@()}
             Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before flicker sample'
             Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to folder'
             Start-Sleep -Milliseconds 250
-            $sampler=[BandProbe+FlickerSampler]::new($top,$host,$toolbar,3000)
+            $sampler=[BandProbe+FlickerSampler]::new($top,$tabHostHwnd,$toolbar,3000)
             try {
                 Start-Sleep -Milliseconds 500
                 if($mode -ne 'IDLE'){
