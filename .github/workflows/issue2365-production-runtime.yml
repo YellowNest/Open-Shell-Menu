@@ -1,0 +1,206 @@
+name: Issue 2365 Production Candidate 26H2 Validation
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - research/issue-2365-host-runtime-prepared
+    paths:
+      - '.github/tests/issue2365-production-ready.txt'
+
+jobs:
+  native-win11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/issue2365-target-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/issue2365-target-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
+          cp .github/tests/issue2365-production-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-target-upgrade.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - name: Confirm exact production candidate installer revision
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=bd8bd7b228c209bc8de13c719b29e769c648bd94
+          git cat-file -e "$expected^{commit}" || git fetch origin "$expected"
+          git show "$expected:Src/ClassicExplorer/ExplorerBHO.cpp" | sha256sum
+          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46565293151 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
+          echo "CANDIDATE_BUILD_SHA=$expected"
+      - uses: actions/download-artifact@v8
+        with:
+          name: issue2365-host-evidence-setup
+          repository: YellowNest/Open-Shell-Menu
+          run-id: 46565293151
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Download verified 26H2 media and servicing packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          curl --fail --location --retry 3 --output "$ROOT/26h2.iso" 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso'
+          echo "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38  $ROOT/26h2.iso" | sha256sum -c
+          mkdir -p "$ROOT/shared/packages"
+          cd "$ROOT/shared/packages"
+          curl --fail --location --retry 4 --output windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu'
+          curl --fail --location --retry 4 --output windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1b9e8131-8078-4e85-9ddd-0610a6441e33/public/windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu'
+          sha1sum -c <<'HASHES'
+          953449672073f8fb99badb4cc6d5d7849b9c83e8  windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu
+          ed1098ec42ade595190d4af1134f9ea60cd242ca  windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu
+          HASHES
+          touch ready.txt
+      - name: Run Explorer activation probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}' > "$ROOT/shared/installer.sha256"
+          cat "$ROOT/shared/installer.sha256"
+          df -h "$ROOT"
+          free -h
+          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+          sudo docker pull "$image"
+          PASS="$(openssl rand -hex 16)"
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            "$image"
+          for i in $(seq 1 400); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
+              ls -lah "$ROOT/shared"
+              df -h "$ROOT"
+              sudo docker stats --no-stream issue2365-win11 || true
+              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
+              if test -f "$ROOT/shared/issue2365-report.json"; then
+                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
+              fi
+            fi
+            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
+              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
+              sudo docker inspect -f '{{json .State}}' issue2365-win11
+              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
+              exit 3
+            fi
+            sleep 15
+          done
+          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          for key in ('Stage','OS','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+            print(key, r.get(key))
+          assert r.get('Terminal') is True, 'Guest did not complete'
+          assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert r.get('TargetBuildReached') is True, r.get('OS')
+          assert r['OS']['Build']>=26300 and (r['OS']['Build']>26300 or r['OS']['UBR']>=10075), r['OS']
+          from pathlib import Path
+          assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
+          assert r.get('MarkerAbsent') is True
+          assert r.get('VisibleSeparateLayouts')==4
+          assert r.get('CrashQueryStatus')=='COMPLETE' and not r.get('CrashEvents'), r.get('CrashEvents')
+          for s in r['Snapshots']:
+            print('WINDOW',s['Label'],s['ExplorerPid'],s.get('ClassicExplorerModules'))
+            print('CONFIRMED_TOOLBARS',s.get('ConfirmedToolbars'))
+            print('ALTERNATE_LAYOUT',s.get('AlternateLayout'))
+            print('HOST_CANDIDATES',[c for c in s['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow'))])
+          assert len(r.get('Snapshots',[]))==4
+          assert len(r.get('Calls',[]))==2
+          for folder in ('C:\\Windows','C:\\Users'):
+            samples=[s for s in r['Snapshots'] if s['Label']==folder+': after explicit ShowBrowserBar']
+            assert len(samples)==1, 'Missing snapshot: '+folder
+            assert any(x['FitsHost'] and x['SeparateFromContent'] for x in samples[0].get('AlternateLayout',[])), 'No visible separate toolbar: '+folder
+          print('LAYOUT_PROBE_PASS (not full functional or target-build validation)')
+          tests=r.get('NavigationTests',[])
+          assert len(tests)==2, 'Missing navigation test results'
+          activation=r.get('ActivationTests',[])
+          assert len(activation)>=4 and all(a['Passed'] and a['After']==a['Target'] for a in activation), activation
+          for t in tests:
+            assert t['Passed'] and t.get('Before')==t['Folder'] and t.get('After')=='C:\\', t
+          print('UP_BUTTON_NAVIGATION_PASS (target build; other commands unverified)')
+          resize=r.get('ResizeTests',[])
+          assert len(resize)==2, 'Missing resize results'
+          for t in resize:
+            assert len(t.get('Checks',[]))==2 and t['Passed'], t
+          print('RESIZE_RESTORE_PASS (target build)')
+          tabs=r.get('TabTests',[])
+          assert len(tabs)==1, 'Missing tab lifecycle result'
+          t=tabs[0]
+          assert t.get('Passed'), t
+          checks=t.get('Checks',[])
+          assert [c['Label'] for c in checks]==['FIRST','SECOND','SWITCH_FIRST','FIRST_UP','SWITCH_SECOND','SECOND_UP','CLOSE_SECOND'], t
+          assert all(c['Passed'] and c['Actual']==c['Expected'] and c['ActiveHosts']==c['ScreenToolbars']==1 and c['HostLayoutValid'] and c['VisibleToolbars']==c['VisibleWrappers']==c['VisibleHosts'] for c in checks), t
+          assert all(c['VisibleHosts']==n for c,n in zip(checks,[1,2,2,2,2,2,1])), t
+          assert all(sum(e['ToolbarOwnHits'] for e in c['HostEvidence'])==5 for c in checks), t
+          clicks=t.get('Clicks',[])
+          assert len(clicks)==2 and all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in clicks), t
+          closed=t.get('ClosedHandles',[])
+          assert len(closed)==7 and all(c['Destroyed'] for c in closed), t
+          print('TAB_LIFECYCLE_PASS (26H2; target build)')
+          history=r.get('HistoryTests',[])
+          assert len(history)==1 and history[0]['Passed'], history
+          h=history[0]
+          assert [c['Label'] for c in h['Checks']]==['HISTORY_START','BACK','FORWARD'], h
+          assert all(c['Passed'] and c['Actual']==c['Expected'] for c in h['Checks']), h
+          assert [c['Command'] for c in h['Clicks']]==[2,3], h
+          assert all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in h['Clicks']), h
+          print('BACK_FORWARD_MOUSE_PASS (25H2; remaining commands and target build)')
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
+          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: issue2365-production-runtime-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
