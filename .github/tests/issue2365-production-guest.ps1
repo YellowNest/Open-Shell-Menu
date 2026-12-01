@@ -807,7 +807,14 @@ public static class BandProbe {
     }
     TestHistory $window
     TestTabs $window
-    TestFlicker $window
+    # TestTabs explicitly closes its window to verify destruction of all seven HWNDs.
+    # Acquire a fresh COM window and toolbar before sampling transitions.
+    $flickerRoot='C:\Users\Public\Documents\Issue2365Flicker'
+    New-Item -Path (Join-Path $flickerRoot 'ChildFolder') -ItemType Directory -Force|Out-Null
+    $flickerWindow=WaitFolder $shell $flickerRoot
+    Start-Sleep -Seconds 12
+    Require ([BandProbe]::IsWindow([IntPtr][long]$flickerWindow.HWND)) 'Fresh flicker Explorer window unavailable'
+    TestFlicker $flickerWindow
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'

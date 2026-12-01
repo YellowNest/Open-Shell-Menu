@@ -189,7 +189,7 @@ jobs:
           f=r.get('FlickerProbe',{})
           actions=f.get('Actions',[])
           print('FLICKER_PROBE_STATUS',f.get('Completed'),f.get('Error'))
-          assert f.get('Completed'),f.get('Error')
+          assert f.get('Completed'),(f.get('Error'),f.get('FailureLine'),[a.get('Mode') for a in actions])
           assert [a['Mode'] for a in actions]==['IDLE','SELECT','OPEN'],actions
           for a in actions:
             rows=[dict(zip(f['Columns'].split(','),s.split(','))) for s in a['Samples']]
