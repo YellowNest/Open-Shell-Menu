@@ -1528,14 +1528,13 @@ void CExplorerBHO::ClearComboItems( void )
 	}
 }
 
-// Diagnostic branch: reserve one toolbar row only after the tab host is laid out.
+// Reserve one toolbar row only after the tab host is laid out.
 void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 {
 	if (m_bProbedAlternateBand || !pView || !m_TopWindow || !m_pBrowser || !m_pWebBrowser)
 		return;
-	wchar_t path[MAX_PATH];
-	DWORD len=GetTempPathW(_countof(path),path);
-	if (!len || len>=_countof(path) || wcscat_s(path,L"OpenShell-ExplorerBand-2365.log") || GetFileAttributesW(path)==INVALID_FILE_ATTRIBUTES)
+	// Respect the existing opt-out from automatic toolbar activation.
+	if (GetSettingBool(L"NoInitialToolbar"))
 		return;
 
 	HWND view=NULL;
