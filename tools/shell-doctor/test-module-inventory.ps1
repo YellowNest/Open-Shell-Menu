@@ -14,8 +14,14 @@ Assert-True ((ConvertTo-Json $r -Depth 4) -notmatch 'private') 'no path disclosu
 Assert-True (-not $r.truncated) 'small input'
 $r=Convert-ShellDoctorModuleNames -Names @()
 Assert-True ($r.moduleNames.Count -eq 0 -and $r.examinedCount -eq 0) 'empty array'
-$r=Convert-ShellDoctorModuleNames -Names @('z.dll' * 4097)
-Assert-True ($r.truncated -and $r.examinedCount -eq 4096 -and $r.distinctNameCount -eq 1) 'module cap'
+$atLimit=@(1..4096 | ForEach-Object { 'z.dll' })
+Assert-True ($atLimit.Count -eq 4096) 'fixture at limit has 4096 entries'
+$r=Convert-ShellDoctorModuleNames -Names $atLimit
+Assert-True (-not $r.truncated -and $r.examinedCount -eq 4096 -and $r.distinctNameCount -eq 1 -and $r.rejectedCount -eq 0) 'exact module cap'
+$overLimit=$atLimit+@('ignored.dll')
+Assert-True ($overLimit.Count -eq 4097) 'fixture over limit has 4097 entries'
+$r=Convert-ShellDoctorModuleNames -Names $overLimit
+Assert-True ($r.truncated -and $r.examinedCount -eq 4096 -and $r.distinctNameCount -eq 1 -and $r.rejectedCount -eq 0 -and $r.moduleNames[0] -ceq 'z.dll') 'module cap'
 $r=Convert-ShellDoctorModuleNames -Names @((('a'*1025)+'.dll'),'..\bad.ps1','x.dll:stream','CON.dll')
 Assert-True ($r.rejectedCount -eq 3 -and $r.moduleNames.Count -eq 1) 'reject unsupported fields'
 $current=Get-Process -Id $PID -ErrorAction Stop
