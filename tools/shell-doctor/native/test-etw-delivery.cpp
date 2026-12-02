@@ -1,5 +1,6 @@
 // Real ETW transport smoke test. Only a fresh per-run synthetic provider is enabled.
 #include "etw-test-backend.h"
+#include <evntcons.h>
 #include "trace-buffer.h"
 #include <atomic>
 #include <chrono>
