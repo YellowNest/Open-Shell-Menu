@@ -14,7 +14,7 @@ namespace {
 std::vector<BYTE> tdhProperty(EVENT_RECORD& rec,const wchar_t* name) {
     PROPERTY_DATA_DESCRIPTOR descriptor{};
     descriptor.PropertyName=static_cast<ULONGLONG>(reinterpret_cast<ULONG_PTR>(name));
-    descriptor.ArrayIndex=std::numeric_limits<ULONG>::max();
+    descriptor.ArrayIndex=(std::numeric_limits<ULONG>::max)();
     ULONG size=0;
     auto status=TdhGetPropertySize(&rec,0,nullptr,1,&descriptor,&size);
     if(status!=ERROR_SUCCESS)
