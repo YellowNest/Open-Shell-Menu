@@ -31,6 +31,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         run: ./tools/shell-doctor/test-event-data.ps1
+      - name: Test module snapshots (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/shell-doctor/test-module-inventory.ps1
+      - name: Test module snapshots (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tools/shell-doctor/test-module-inventory.ps1
       - name: Validate Windows collector
         if: runner.os == 'Windows'
         shell: pwsh
