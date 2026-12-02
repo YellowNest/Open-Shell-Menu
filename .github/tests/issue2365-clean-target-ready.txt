@@ -1,2 +1,3 @@
 Validate host/view lifecycle, initialisation retries, navigation and restore; preserve previous visual checks.
 Capture pre-guest QMP status and boot screens; preserve every product assertion.
+Run 25H2 regression using exact successful 26H2 installer from run 46940015403; require identical Src tree and all lifecycle/visual assertions.
