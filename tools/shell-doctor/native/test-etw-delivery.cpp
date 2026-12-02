@@ -60,13 +60,12 @@ private:
 class Consumer {
 public:
     Consumer(std::wstring& name, Capture& capture) {
-        EVENT_TRACE_LOGFILEW log{};
-        log.LoggerName = name.data();
-        log.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD |
-                               PROCESS_TRACE_MODE_RAW_TIMESTAMP;
-        log.EventRecordCallback = receive;
-        log.Context = &capture;
-        handle_ = OpenTraceW(&log);
+        log_.LoggerName = name.data();
+        log_.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD |
+                                PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+        log_.EventRecordCallback = receive;
+        log_.Context = &capture;
+        handle_ = OpenTraceW(&log_);
         if (handle_ == INVALID_PROCESSTRACE_HANDLE)
             throw std::runtime_error("OpenTraceW: " + std::to_string(GetLastError()));
     }
@@ -82,6 +81,7 @@ public:
         return status;
     }
 private:
+    EVENT_TRACE_LOGFILEW log_{};
     TRACEHANDLE handle_ = INVALID_PROCESSTRACE_HANDLE;
 };
 }
