@@ -680,6 +680,17 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
             $items+=@(($name+'.Command='+$command),($name+'.Icon=,2'),($name+'.IconDisabled=,3'),($name+'.Label=Width diagnostic button '+$idx))
         }
         New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value ([string[]]$items) -Force|Out-Null
+        $record.Fixture=@($items)
+        # Explorer caches settings in process; reload only this disposable guest session.
+        $sessionId=(Get-Process -Id $PID).SessionId
+        Get-Process explorer -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $sessionId} | Stop-Process -Force
+        Start-Process explorer.exe
+        for($i=0;$i -lt 40;$i++){
+            if([BandProbe]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero){break}
+            Start-Sleep -Seconds 2
+        }
+        Require ([BandProbe]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero) 'CUSTOM_WIDTH_EXPLORER_RESTART_FAILED'
+        $shell=New-Object -ComObject Shell.Application
         $folder=Join-Path 'C:\Users\Public\Documents' ('Issue2365Width-'+[Guid]::NewGuid().ToString('N'))
         New-Item -Path $folder -ItemType Directory -Force|Out-Null
         $window=WaitFolder $shell $folder
@@ -712,21 +723,43 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
             Require ([BandProbe]::GetWindowRect($toolbar,[ref]$bounds)) 'Toolbar bounds unavailable'
             $actualWidth=$outer.Right-$outer.Left
             $toolbarWidth=$bounds.Right-$bounds.Left
-            $sample=[ordered]@{RequestedWidth=$targetWidth;ActualWidth=$actualWidth;ToolbarWidth=$toolbarWidth;Toolbar=$toolbar.ToInt64();Buttons=@();Clipped=0;FullyVisible=0}
+            $client=[BandProbe]::ScreenClientRect($toolbar)
+            $visible=[BandProbe]::VisibleClientRect($toolbar,$top)
+            Require ($visible.Right -gt $visible.Left -and $visible.Bottom -gt $visible.Top) 'Toolbar client area is fully clipped'
+            $sample=[ordered]@{RequestedWidth=$targetWidth;ActualWidth=$actualWidth;ToolbarWidth=$toolbarWidth;ClientWidth=$client.Right-$client.Left;VisibleWidth=$visible.Right-$visible.Left;Toolbar=$toolbar.ToInt64();Buttons=@();Clipped=0;FullyVisible=0;HitMismatch=0}
             foreach($idx in 0..11){
                 $rect=[BandProbe]::ButtonRect($toolbar,[uint32]$idx)
-                $fits=($rect.Left -ge 0 -and $rect.Right -le $toolbarWidth -and $rect.Right -gt $rect.Left)
+                Require ($rect.Right -gt $rect.Left -and $rect.Bottom -gt $rect.Top) 'Invalid button rectangle'
+                $a=[BandProbe]::ScreenPoint($toolbar,$rect.Left,$rect.Top)
+                $b=[BandProbe]::ScreenPoint($toolbar,$rect.Right,$rect.Bottom)
+                $fits=($a.X -ge $visible.Left -and $a.Y -ge $visible.Top -and $b.X -le $visible.Right -and $b.Y -le $visible.Bottom)
                 $hitOwner=$false
+                $hits=@()
                 if($fits){
-                    $pt=[BandProbe]::ScreenPoint($toolbar,[int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
-                    $hitOwner=([BandProbe]::Hit($pt.X,$pt.Y) -eq $toolbar)
+                    $y=[int][Math]::Floor(($rect.Top+$rect.Bottom)/2)
+                    foreach($x in @(($rect.Left+1),([int][Math]::Floor(($rect.Left+$rect.Right)/2)),($rect.Right-2))){
+                        $pt=[BandProbe]::ScreenPoint($toolbar,$x,$y)
+                        $owner=([BandProbe]::Hit($pt.X,$pt.Y) -eq $toolbar)
+                        $native=[BandProbe]::ButtonHitTest($toolbar,$x,$y)
+                        $hits+=@{X=$x;Y=$y;Owner=$owner;Index=$native}
+                    }
+                    $hitOwner=(@($hits|Where-Object {$_.Owner -and $_.Index -eq $idx}).Count -eq 3)
                 }
-                $sample.Buttons+=@{Index=$idx;Left=$rect.Left;Right=$rect.Right;Fits=$fits;HitOwner=$hitOwner}
+                $sample.Buttons+=@{Index=$idx;Left=$rect.Left;Top=$rect.Top;Right=$rect.Right;Bottom=$rect.Bottom;Fits=$fits;HitOwner=$hitOwner;Hits=$hits}
                 if($fits -and $hitOwner){$sample.FullyVisible++}
+                if($fits -and -not $hitOwner){$sample.HitMismatch++}
                 if(-not $fits){$sample.Clipped++}
             }
             if($sample.Clipped -gt 0){$record.ClippedObserved=$true}
-            $sample.Capture=CaptureResizeEvidence $window $top $toolbar ('custom-width-'+$record.Checks.Count) $outDir
+            $file='custom-width-'+$record.Checks.Count+'.bmp'
+            $bmp=[System.Drawing.Bitmap]::new($sample.VisibleWidth,3*($visible.Bottom-$visible.Top),[System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+            $graphics=[System.Drawing.Graphics]::FromImage($bmp)
+            try {
+                Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground during width capture'
+                $graphics.CopyFromScreen($visible.Left,$visible.Top,0,0,$bmp.Size)
+                $bmp.Save((Join-Path $outDir $file),[System.Drawing.Imaging.ImageFormat]::Bmp)
+                $sample.Capture=@{File=$file;Width=$bmp.Width;Height=$bmp.Height}
+            }finally{$graphics.Dispose();$bmp.Dispose()}
             $record.Checks+=@($sample)
             Publish ('CUSTOM_WIDTH_'+$targetWidth)
         }
@@ -773,6 +806,23 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd,EnumProc callback,IntPtr data);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd,out Rect rect);
+    public static Rect ScreenClientRect(IntPtr hwnd) {
+        Rect r;
+        if(!GetClientRect(hwnd,out r)) throw new InvalidOperationException("GetClientRect failed");
+        Point a=ScreenPoint(hwnd,r.Left,r.Top), b=ScreenPoint(hwnd,r.Right,r.Bottom);
+        return new Rect {Left=a.X,Top=a.Y,Right=b.X,Bottom=b.Y};
+    }
+    public static Rect VisibleClientRect(IntPtr hwnd,IntPtr root) {
+        Rect result=ScreenClientRect(hwnd);
+        for(IntPtr parent=GetParent(hwnd);parent!=IntPtr.Zero;parent=GetParent(parent)) {
+            Rect r=ScreenClientRect(parent);
+            result.Left=Math.Max(result.Left,r.Left);result.Top=Math.Max(result.Top,r.Top);
+            result.Right=Math.Min(result.Right,r.Right);result.Bottom=Math.Min(result.Bottom,r.Bottom);
+            if(parent==root) return result;
+        }
+        throw new InvalidOperationException("Toolbar does not descend from expected Explorer window");
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
@@ -834,6 +884,28 @@ public static class BandProbe {
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool VirtualFreeEx(IntPtr process,IntPtr address,UIntPtr size,uint freeType);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool ReadProcessMemory(IntPtr process,IntPtr address,out Rect buffer,UIntPtr size,out UIntPtr read);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("kernel32.dll",SetLastError=true)] static extern bool WriteProcessMemory(IntPtr process,IntPtr address,ref Point buffer,UIntPtr size,out UIntPtr written);
+    public static int ButtonHitTest(IntPtr hwnd,int x,int y) {
+        uint pid;
+        GetWindowThreadProcessId(hwnd,out pid);
+        IntPtr process=OpenProcess(0x0028,false,pid);
+        if(process==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        IntPtr remote=IntPtr.Zero;
+        try {
+            UIntPtr size=new UIntPtr(8),written,result;
+            remote=VirtualAllocEx(process,IntPtr.Zero,size,0x3000,4);
+            if(remote==IntPtr.Zero) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            Point p=new Point {X=x,Y=y};
+            if(!WriteProcessMemory(process,remote,ref p,size,out written)||written.ToUInt64()!=8)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            if(SendMessageTimeout(hwnd,0x445,UIntPtr.Zero,remote,2,2000,out result)==IntPtr.Zero)
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            return unchecked((int)result.ToUInt64());
+        } finally {
+            if(remote!=IntPtr.Zero) VirtualFreeEx(process,remote,UIntPtr.Zero,0x8000);
+            CloseHandle(process);
+        }
+    }
     public static Rect ButtonRect(IntPtr hwnd,uint index) {
         uint pid;
         GetWindowThreadProcessId(hwnd,out pid);
