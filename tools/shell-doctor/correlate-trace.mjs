@@ -41,13 +41,39 @@ export function correlateTrace(input) {
     while(lo<hi){const mid=(lo+hi)>>>1;if(array[mid].offsetUs<time)lo=mid+1;else hi=mid;}
     return lo;
   }
+  // Do not assume callers used the decoded-record adapter. Distinct keys
+  // cannot establish simultaneous lifetimes for a single PID.
+  const lifetimes=new Map(), byPid=new Map(), ambiguousPids=new Set();
   for(const group of groups.values()){
     const starts=group.filter(e=>e.kind==="process-start"), stops=group.filter(e=>e.kind==="process-stop");
     if(starts.length!==1||stops.length>1||group.some(e=>e.pid!==starts[0]?.pid)||
        (stops.length===1&&stops[0].offsetUs<=starts[0].offsetUs)){
-      ambiguousInstances++;unattributed+=group.length;continue;
+      // Malformed lifecycle evidence can invalidate other keys of these PIDs.
+      // An orphan marker/load alone is not a lifecycle observation.
+      if(starts.length||stops.length) for(const e of group) ambiguousPids.add(e.pid);
+      continue;
     }
     const start=starts[0],end=stops.length?stops[0].offsetUs:Infinity;
+    const lifetime={start,end};
+    lifetimes.set(group,lifetime);
+    const list=byPid.get(start.pid)??[];
+    list.push(lifetime);byPid.set(start.pid,list);
+  }
+  for(const [pid,list] of byPid){
+    list.sort((a,b)=>a.start.offsetUs-b.start.offsetUs);
+    let previousEnd=-1;
+    for(const {start,end} of list){
+      // A shared microsecond boundary has no reliable ordering.
+      if(start.offsetUs<=previousEnd){ambiguousPids.add(pid);break;}
+      previousEnd=end;
+    }
+  }
+  for(const group of groups.values()){
+    const lifetime=lifetimes.get(group);
+    if(!lifetime||ambiguousPids.has(lifetime.start.pid)){
+      ambiguousInstances++;unattributed+=group.length;continue;
+    }
+    const {start,end}=lifetime,stops=group.filter(e=>e.kind==="process-stop");
     if(start.image!=="explorer.exe"){ignoredOtherProcesses+=group.length;continue;}
     observedExplorerInstances++;
     const active=group.filter(e=>e.offsetUs>=start.offsetUs&&e.offsetUs<end);
