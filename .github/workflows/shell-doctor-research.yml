@@ -20,6 +20,15 @@ jobs:
         with:
           node-version: '22'
       - run: node tools/shell-doctor/test.mjs
+      - run: node tools/shell-doctor/test-properties.mjs
+      - name: Test Windows event schemas (PowerShell 7)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./tools/shell-doctor/test-event-data.ps1
+      - name: Test Windows event schemas (Windows PowerShell 5.1)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: ./tools/shell-doctor/test-event-data.ps1
       - name: Validate Windows collector
         if: runner.os == 'Windows'
         shell: pwsh
