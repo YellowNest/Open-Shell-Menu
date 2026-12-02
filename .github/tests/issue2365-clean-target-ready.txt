@@ -1,1 +1,1 @@
-Validate resize repaint and persistent duplicate detection on 26H2.
+Run 25H2 regression using exact successful 26H2 repaint installer and equivalent visual evidence.
