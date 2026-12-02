@@ -8,6 +8,7 @@
 #include "owned-session.h"
 #include <cstddef>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -42,6 +43,7 @@ class WindowsBackend final {
 public:
     explicit WindowsBackend(std::wstring name) : name_(std::move(name)) {}
     Status start(SessionHandle& handle) noexcept {
+        finalStats_.reset();
         PropertyBuffer p(true);
         TRACEHANDLE h = 0;
         const auto result = StartTraceW(&h, name_.c_str(), &p.props);
@@ -52,8 +54,12 @@ public:
         return result;
     }
     Status stop(SessionHandle handle) noexcept {
+        finalStats_.reset();
         PropertyBuffer p(false);
         const auto status = ControlTraceW(static_cast<TRACEHANDLE>(handle), nullptr, &p.props, EVENT_TRACE_CONTROL_STOP);
+        // MORE_DATA also stops the session, but its output is not complete.
+        if (status == success)
+            finalStats_ = Stats{p.props.LogFileMode, p.props.EventsLost, p.props.RealTimeBuffersLost};
         if (status == success || status == more_data || status == not_found) activeHandle_ = 0;
         return status;
     }
@@ -65,6 +71,7 @@ public:
         }
         return status;
     }
+    std::optional<Stats> finalStats() const noexcept { return finalStats_; }
     Status enableTestProvider(const GUID& provider) noexcept {
         if (activeHandle_ == 0) return not_found;
         return EnableTraceEx2(activeHandle_, &provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER,
@@ -77,6 +84,7 @@ public:
 private:
     std::wstring name_;
     TRACEHANDLE activeHandle_ = 0;
+    std::optional<Stats> finalStats_;
 };
 inline std::wstring uniqueName() {
     GUID id{};

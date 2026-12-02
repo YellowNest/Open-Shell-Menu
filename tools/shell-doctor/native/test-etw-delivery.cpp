@@ -152,6 +152,10 @@ int main() {
                   "overflow preserves the retained prefix");
         }
         check(stats.eventsLost == 0 && stats.realtimeBuffersLost == 0, "no loss reported before stop");
+        const auto finalStats = backend.finalStats();
+        check(finalStats.has_value(), "final ETW statistics available");
+        check(finalStats->eventsLost == 0, "no final ETW event loss");
+        check(finalStats->realtimeBuffersLost == 0, "no final ETW real-time buffer loss");
         unsigned seen = 0;
         for (std::size_t i = 0; i < capture.records.size(); ++i) {
             const auto& r = capture.records.data()[i];

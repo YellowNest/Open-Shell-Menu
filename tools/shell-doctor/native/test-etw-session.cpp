@@ -14,6 +14,7 @@ int main() {
             const auto start = owner.start();
             if (start != success) throw std::runtime_error("StartTraceW failed: " + std::to_string(start));
             check(owner.owns(), "owner acquired");
+            check(!backend.finalStats().has_value(), "no final stats before stop");
             check(owner.query(stats) == success, "query active ETW session");
             check((stats.mode & EVENT_TRACE_REAL_TIME_MODE) != 0, "real-time mode");
             {
@@ -25,10 +26,13 @@ int main() {
             check(owner.query(stats) == success, "duplicate did not stop owner");
             check(owner.stop() == success, "explicit stop");
             check(!owner.owns(), "ownership released");
+            check(backend.finalStats().has_value(), "explicit stop records final stats");
             check(backend.queryByName() == not_found, "session no longer exists");
             check(owner.start() == success, "second start");
+            check(!backend.finalStats().has_value(), "restart clears previous stats");
         }
         check(backend.queryByName() == not_found, "scope cleanup removed session");
+        check(backend.finalStats().has_value(), "scope cleanup records final stats");
         std::cout << checks << " native ETW session assertions passed\n";
         return 0;
     } catch (const std::exception& e) {
