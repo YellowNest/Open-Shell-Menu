@@ -1,9 +1,33 @@
 #include "image-record.h"
+#include <evntrace.h>
+#include <tdh.h>
+#include <cstring>
+#include <limits>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 using namespace shell_doctor;
+namespace {
+// Independent OS decoder, only for known synthetic test records.
+// Bound allocations and never log the property content.
+std::vector<BYTE> tdhProperty(EVENT_RECORD& rec,const wchar_t* name) {
+    PROPERTY_DATA_DESCRIPTOR descriptor{};
+    descriptor.PropertyName=static_cast<ULONGLONG>(reinterpret_cast<ULONG_PTR>(name));
+    descriptor.ArrayIndex=std::numeric_limits<ULONG>::max();
+    ULONG size=0;
+    auto status=TdhGetPropertySize(&rec,0,nullptr,1,&descriptor,&size);
+    if(status!=ERROR_SUCCESS)
+        throw std::runtime_error("TdhGetPropertySize failed: "+std::to_string(status));
+    if(size==0||size>rec.UserDataLength)
+        throw std::runtime_error("TDH property size outside payload");
+    std::vector<BYTE> bytes(size);
+    status=TdhGetProperty(&rec,0,nullptr,1,&descriptor,size,bytes.data());
+    if(status!=ERROR_SUCCESS)
+        throw std::runtime_error("TdhGetProperty failed: "+std::to_string(status));
+    return bytes;
+}
+}
 int main() {
     unsigned checks=0;
     auto check=[&](bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);++checks;};
@@ -26,6 +50,15 @@ int main() {
         ImageObservation out{};
         check(decodeImageRecord(rec,out)==ImageDecode::ok,"EVENT_RECORD mapping");
         check(out.pid==0x1234 && std::string(out.basename.data())=="example.dll","payload PID not header PID");
+        const auto pidBytes=tdhProperty(rec,L"ProcessId");
+        check(pidBytes.size()==sizeof(std::uint32_t),"TDH target PID width");
+        std::uint32_t tdhPid=0;
+        std::memcpy(&tdhPid,pidBytes.data(),sizeof(tdhPid));
+        check(tdhPid==out.pid,"TDH agrees with decoded payload PID");
+        const auto nameBytes=tdhProperty(rec,L"FileName");
+        const wchar_t expectedName[]=L"C:\\private\\EXAMPLE.DLL";
+        check(nameBytes.size()==sizeof(expectedName),"TDH filename width");
+        check(std::memcmp(nameBytes.data(),expectedName,sizeof(expectedName))==0,"TDH agrees with fixture filename");
         auto reject=[&](const EVENT_RECORD& r,ImageDecode expected){
             check(decodeImageRecord(r,out)==expected,"invalid record rejected");
             check(out.pid==0x1234 && std::string(out.basename.data())=="example.dll","output unchanged");
