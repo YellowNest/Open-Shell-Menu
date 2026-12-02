@@ -67,3 +67,9 @@ jobs:
         run: cmake --build build/shell-doctor-native --config Release
       - name: Run native session tests
         run: ctest --test-dir build/shell-doctor-native -C Release --verbose --timeout 30
+      - name: Run native sanitizer tests
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S tools/shell-doctor/native -B build/shell-doctor-sanitize -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_COMPILER=clang++ "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+          cmake --build build/shell-doctor-sanitize
+          ctest --test-dir build/shell-doctor-sanitize --verbose --timeout 30
