@@ -25,6 +25,7 @@ jobs:
       - run: node tools/shell-doctor/test-properties.mjs
       - run: node tools/shell-doctor/test-correlation.mjs
       - run: node tools/shell-doctor/test-normalize-trace.mjs
+      - run: node tools/shell-doctor/test-assign-process-keys.mjs
       - name: Test Windows event schemas (PowerShell 7)
         if: runner.os == 'Windows'
         shell: pwsh
