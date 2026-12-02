@@ -23,6 +23,7 @@ jobs:
           node-version: '22'
       - run: node tools/shell-doctor/test.mjs
       - run: node tools/shell-doctor/test-properties.mjs
+      - run: node tools/shell-doctor/test-correlation.mjs
       - name: Test Windows event schemas (PowerShell 7)
         if: runner.os == 'Windows'
         shell: pwsh
