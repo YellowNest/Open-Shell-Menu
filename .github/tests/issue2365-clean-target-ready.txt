@@ -1,1 +1,2 @@
 Validate host/view lifecycle, initialisation retries, navigation and restore; preserve previous visual checks.
+Capture pre-guest QMP status and boot screens; preserve every product assertion.
