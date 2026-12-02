@@ -14,10 +14,11 @@ struct TestRecord {
     std::uint32_t payload;
 };
 struct Capture {
-    explicit Capture(const GUID& id) : provider(id), records(eventCount) {}
+    explicit Capture(const GUID& id) : provider(id), records(eventCount), bounded(eventCount - 1) {}
     GUID provider;
     DWORD pid = GetCurrentProcessId();
     TraceBuffer<TestRecord> records;
+    TraceBuffer<TestRecord> bounded; // Deliberately undersized; exercises real callback overflow.
     std::atomic<unsigned> received{0};
     unsigned invalid = 0;
 };
@@ -34,7 +35,9 @@ void WINAPI receive(PEVENT_RECORD record) noexcept {
     }
     std::uint32_t value = 0;
     std::memcpy(&value, record->UserData, sizeof(value));
-    if (capture.records.append({static_cast<std::uint64_t>(h.TimeStamp.QuadPart), value}))
+    const TestRecord item{static_cast<std::uint64_t>(h.TimeStamp.QuadPart), value};
+    (void)capture.bounded.append(item);
+    if (capture.records.append(item))
         capture.received.fetch_add(1, std::memory_order_release);
 }
 class Provider {
@@ -140,6 +143,14 @@ int main() {
         check(capture.invalid == 0, "matching event payloads valid");
         check(capture.records.size() == eventCount, "all synthetic events delivered");
         check(capture.records.dropped() == 0, "no application buffer overflow");
+        check(capture.bounded.size() == eventCount - 1, "bounded capture retains capacity");
+        check(capture.bounded.dropped() == 1, "bounded capture reports exactly one application drop");
+        for (std::size_t i = 0; i < capture.bounded.size(); ++i) {
+            const auto& retained = capture.bounded.data()[i];
+            const auto& original = capture.records.data()[i];
+            check(retained.qpc == original.qpc && retained.payload == original.payload,
+                  "overflow preserves the retained prefix");
+        }
         check(stats.eventsLost == 0 && stats.realtimeBuffersLost == 0, "no loss reported before stop");
         unsigned seen = 0;
         for (std::size_t i = 0; i < capture.records.size(); ++i) {
