@@ -663,6 +663,87 @@ function TestAlternateLifecycle($window) {
     Publish 'ALTERNATE_LIFECYCLE_RECORDED'
 }
 
+
+# Diagnostic only: a long labelled toolbar exposes width and overflow behavior
+# that a three-button fixture cannot cover. Run after the original test suite.
+function TestCustomToolbarWidth($shell,[string]$settings) {
+    $record=[ordered]@{Completed=$false;Checks=@();ClippedObserved=$false}
+    $saved=$null
+    $window=$null
+    try {
+        $saved=@((Get-ItemProperty -Path $settings -Name ToolbarItems -ErrorAction Stop).ToolbarItems)
+        $names=@(1..12|ForEach-Object {'WidthItem'+$_})
+        $items=@('Items='+($names -join ','))
+        foreach($idx in 1..12){
+            $name=$names[$idx-1]
+            $command=@('up','back','forward')[($idx-1)%3]
+            $items+=@(($name+'.Command='+$command),($name+'.Icon=,2'),($name+'.IconDisabled=,3'),($name+'.Label=Width diagnostic button '+$idx))
+        }
+        New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value ([string[]]$items) -Force|Out-Null
+        $folder=Join-Path 'C:\Users\Public\Documents' ('Issue2365Width-'+[Guid]::NewGuid().ToString('N'))
+        New-Item -Path $folder -ItemType Directory -Force|Out-Null
+        $window=WaitFolder $shell $folder
+        $top=[IntPtr][long]$window.HWND
+        $keys=New-Object -ComObject WScript.Shell
+        [void][BandProbe]::ShowWindow($top,9)
+        ActivateTestExplorer $top
+        $check=CheckActiveTab $window $keys $top 'CUSTOM_WIDTH_START' $folder
+        Require $check.Passed 'Custom toolbar initial layout unavailable'
+        $toolbar=[IntPtr][long]$check.Toolbar
+        Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 12) 'CUSTOM_WIDTH_FIXTURE_NOT_LOADED'
+        $original=New-Object 'BandProbe+Rect'
+        Require ([BandProbe]::GetWindowRect($top,[ref]$original)) 'Cannot read initial Explorer bounds'
+        $origWidth=$original.Right-$original.Left
+        $origHeight=$original.Bottom-$original.Top
+        $outDir=$null
+        foreach($root in $roots){if(Test-Path $root){$outDir=$root;break}}
+        Require ($null -ne $outDir) 'Evidence share unavailable'
+        foreach($targetWidth in @(960,640,420,$origWidth)){
+            Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,0,0,$targetWidth,$origHeight,0x0016)) 'Window width request failed'
+            Start-Sleep -Milliseconds 750
+            $check=CheckActiveTab $window $keys $top ('CUSTOM_WIDTH_'+$targetWidth) $folder
+            Require $check.Passed 'Custom toolbar no longer owns its reserved row'
+            $toolbar=[IntPtr][long]$check.Toolbar
+            $count=[BandProbe]::ToolbarQuery($toolbar,0x418,0)
+            Require ($count -eq 12) 'Custom toolbar button count changed'
+            $outer=New-Object 'BandProbe+Rect'
+            $bounds=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($top,[ref]$outer)) 'Explorer bounds unavailable'
+            Require ([BandProbe]::GetWindowRect($toolbar,[ref]$bounds)) 'Toolbar bounds unavailable'
+            $actualWidth=$outer.Right-$outer.Left
+            $toolbarWidth=$bounds.Right-$bounds.Left
+            $sample=[ordered]@{RequestedWidth=$targetWidth;ActualWidth=$actualWidth;ToolbarWidth=$toolbarWidth;Toolbar=$toolbar.ToInt64();Buttons=@();Clipped=0;FullyVisible=0}
+            foreach($idx in 0..11){
+                $rect=[BandProbe]::ButtonRect($toolbar,[uint32]$idx)
+                $fits=($rect.Left -ge 0 -and $rect.Right -le $toolbarWidth -and $rect.Right -gt $rect.Left)
+                $hitOwner=$false
+                if($fits){
+                    $pt=[BandProbe]::ScreenPoint($toolbar,[int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
+                    $hitOwner=([BandProbe]::Hit($pt.X,$pt.Y) -eq $toolbar)
+                }
+                $sample.Buttons+=@{Index=$idx;Left=$rect.Left;Right=$rect.Right;Fits=$fits;HitOwner=$hitOwner}
+                if($fits -and $hitOwner){$sample.FullyVisible++}
+                if(-not $fits){$sample.Clipped++}
+            }
+            if($sample.Clipped -gt 0){$record.ClippedObserved=$true}
+            $sample.Capture=CaptureResizeEvidence $window $top $toolbar ('custom-width-'+$record.Checks.Count) $outDir
+            $record.Checks+=@($sample)
+            Publish ('CUSTOM_WIDTH_'+$targetWidth)
+        }
+        $record.Completed=$true
+    }catch{
+        $record.Error=$_.Exception.Message
+        $record.FailureLine=$_.InvocationInfo.ScriptLineNumber
+    }finally{
+        if($null -ne $window){try{$window.Quit()}catch{}}
+        if($null -ne $saved){
+            New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value ([string[]]$saved) -Force|Out-Null
+        }
+    }
+    $state.CustomWidth=$record
+    Publish 'CUSTOM_WIDTH_RECORDED'
+}
+
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -1060,6 +1141,7 @@ public static class BandProbe {
     TestFlicker $flickerWindow
     TestResizeVisual $flickerWindow
     TestAlternateLifecycle $flickerWindow
+    TestCustomToolbarWidth $shell $settings
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'

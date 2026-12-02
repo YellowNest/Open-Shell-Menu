@@ -358,6 +358,12 @@ jobs:
           assert all(c['Passed'] and c['ActiveHosts']==c['ScreenToolbars']==c['VisibleToolbars']==c['VisibleWrappers']==1 and c['HostLayoutValid'] for c in checks)
           if lifecycle.get('ViewChanges')==0:
             print('LIFECYCLE_VIEW_REPLACEMENT_NOT_OBSERVED')
+          width=r.get('CustomWidth',{})
+          print('CUSTOM_WIDTH_STATUS',width.get('Completed'),width.get('Error'),width.get('FailureLine'))
+          for sample in width.get('Checks',[]):
+            print('CUSTOM_WIDTH_SAMPLE',sample['RequestedWidth'],sample['ActualWidth'],sample['ToolbarWidth'],sample['FullyVisible'],sample['Clipped'])
+          print('CUSTOM_WIDTH_CLIPPING_OBSERVED',width.get('ClippedObserved'))
+          assert width.get('Completed') and len(width.get('Checks',[]))==4,('CUSTOM_WIDTH_HARNESS_OR_LAYOUT_FAILURE',width.get('Error'))
           assert not duplicates, ('RESIZE_PRODUCT_FAILURE',duplicates)
           assert not settled_limited, ('RESIZE_HARNESS_FAILURE',settled_limited)
           assert not layout_failures, ('FLICKER_GEOMETRY_FAILURE',layout_failures)
