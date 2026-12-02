@@ -7,6 +7,14 @@ namespace shell_doctor {
 // Payload only: caller must verify classic Image_Load schema and pointer width.
 // https://learn.microsoft.com/en-us/windows/win32/etw/image-load
 enum class ImageDecode { ok, excluded, unsupported, malformed };
+// Canonical GUID fields (not a byte-order-dependent memory comparison).
+struct ImageEventSchema {
+    std::uint32_t data1;
+    std::uint16_t data2, data3;
+    std::array<std::uint8_t,8> data4;
+    unsigned version, opcode;
+    bool classic, header32, header64, stringOnly, traceMessage;
+};
 struct ImageObservation {
     std::uint32_t pid = 0;
     std::array<char,129> basename{};
@@ -44,5 +52,16 @@ inline ImageDecode decodeImageLoad(unsigned opcode, unsigned pointerBytes,
     }
     out=result;
     return ImageDecode::ok;
+}
+inline ImageDecode decodeImageEvent(const ImageEventSchema& schema,
+    const std::uint8_t* data, std::size_t size, ImageObservation& out) noexcept {
+    // Image MOF version 2; reject older layouts and ambiguous header widths.
+    if (schema.data1 != 0x2cb15d1d || schema.data2 != 0x5fc1 ||
+        schema.data3 != 0x11d2 ||
+        schema.data4 != std::array<std::uint8_t,8>{0xab,0xe1,0x00,0xa0,0xc9,0x11,0xf5,0x18} ||
+        schema.version != 2 || !schema.classic || schema.stringOnly ||
+        schema.traceMessage || schema.header32 == schema.header64)
+        return ImageDecode::unsupported;
+    return decodeImageLoad(schema.opcode, schema.header32 ? 4u : 8u, data, size, out);
 }
 }
