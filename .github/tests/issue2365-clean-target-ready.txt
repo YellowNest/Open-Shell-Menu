@@ -1,1 +1,1 @@
-26H2 exact-installer resize reproduction with mouse drag and before/after F5 BMP evidence
+Validate resize repaint and persistent duplicate detection on 26H2.
