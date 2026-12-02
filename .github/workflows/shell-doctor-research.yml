@@ -51,3 +51,19 @@ jobs:
           $path=Join-Path $env:RUNNER_TEMP 'shell-doctor-events.json'
           & ./tools/shell-doctor/collect.ps1 -Days 1 -OutputPath $path
           node tools/shell-doctor/cli.mjs $path
+  native-session:
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Configure native session tests
+        run: cmake -S tools/shell-doctor/native -B build/shell-doctor-native -DCMAKE_BUILD_TYPE=Release
+      - name: Compile native session tests
+        run: cmake --build build/shell-doctor-native --config Release
+      - name: Run native session tests
+        run: ctest --test-dir build/shell-doctor-native -C Release --verbose --timeout 30
