@@ -16,7 +16,7 @@ $r=Convert-ShellDoctorModuleNames -Names @()
 Assert-True ($r.moduleNames.Count -eq 0 -and $r.examinedCount -eq 0) 'empty array'
 $r=Convert-ShellDoctorModuleNames -Names @('z.dll' * 4097)
 Assert-True ($r.truncated -and $r.examinedCount -eq 4096 -and $r.distinctNameCount -eq 1) 'module cap'
-$r=Convert-ShellDoctorModuleNames -Names @(('a'*1025)+'.dll','..\bad.ps1','x.dll:stream','CON.dll')
+$r=Convert-ShellDoctorModuleNames -Names @((('a'*1025)+'.dll'),'..\bad.ps1','x.dll:stream','CON.dll')
 Assert-True ($r.rejectedCount -eq 3 -and $r.moduleNames.Count -eq 1) 'reject unsupported fields'
 $current=Get-Process -Id $PID -ErrorAction Stop
 $r=Read-ShellDoctorProcessModules -ProcessId $PID -ExpectedName 'not-the-current-process'
