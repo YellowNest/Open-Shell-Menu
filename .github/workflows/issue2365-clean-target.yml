@@ -1,4 +1,4 @@
-name: Issue 2365 Lifecycle Hardening Validation (26H2)
+name: Issue 2365 Custom Toolbar Width Diagnostics (26H2)
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-lifecycle-hardening
+      - research/issue-2365-custom-width-probe
     paths:
       - '.github/tests/issue2365-clean-target-ready.txt'
 
@@ -20,50 +20,8 @@ jobs:
       - name: Validate diagnostic harness before VM provisioning
         shell: powershell
         run: .github/tests/issue2365-flicker-preflight.ps1
-  build-candidate:
-    needs: preflight
-    runs-on: windows-2022
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Prepare build version
-        shell: pwsh
-        run: |
-          $tag = git describe --tags --abbrev=0
-          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
-          $v = [version]$tag.Substring(1)
-          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Build binaries
-        shell: cmd
-        run: Src\Setup\BuildBinaries.bat
-      - name: Build installers
-        shell: cmd
-        run: Src\Setup\_BuildEnglish.bat
-      - name: Build setup
-        shell: cmd
-        run: Src\Setup\BuildArchives.bat
-      - name: Record installer and source identity
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
-          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
-          $dir=$installers[0].Directory.FullName
-          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
-          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
-      - uses: actions/upload-artifact@v7
-        with:
-          name: issue2365-lifecycle-hardening-setup
-          path: |
-            Src/Setup/Final/OpenShellSetup*.exe
-            Src/Setup/Final/installer.sha256
-            Src/Setup/Final/source.sha
-          if-no-files-found: error
-          retention-days: 7
   native-win11:
-    needs: build-candidate
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -87,14 +45,27 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: issue2365-lifecycle-hardening-setup
+          repository: YellowNest/Open-Shell-Menu
+          run-id: 46940015403
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
-      - name: Confirm candidate source identity
+      - name: Confirm exact tested build and installer identity
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
-          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$(git rev-parse HEAD)"
-          echo "CANDIDATE_BUILD_SHA=$(git rev-parse HEAD)"
+          expected=98782a192af0bba7f65fdee90ce0a599ba823489
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$expected"
+          test "$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")" = 98c8e0ba63e31684f7e68efcba0c6642c2db7d5ec3d2ace6507af333691a3fa7
+          test "$(git rev-parse HEAD:Src)" = 1b8ce94a7c084f51b691939ce7f5568adced09cf
+          test "$(git rev-parse "$expected:Src")" = "$(git rev-parse HEAD:Src)"
+          git diff --exit-code "$expected" HEAD -- Src/
+          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/15640267741 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:cafa8e523af56003c0a37f021cf97b811c93e86374c9d090fcc9f9510e79cdde false"
+          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46940015403 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
+          echo "CANDIDATE_BUILD_SHA=$expected"
+          echo "CANDIDATE_SRC_TREE=$(git rev-parse HEAD:Src)"
       - name: Download verified 26H2 media and servicing packages
         shell: bash
         run: |
@@ -125,6 +96,7 @@ jobs:
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
           test "$actual" = "$expected"
           printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
+          echo "CANDIDATE_INSTALLER_SHA256=$actual"
           df -h "$ROOT"
           free -h
           image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
@@ -135,6 +107,7 @@ jobs:
             -p 127.0.0.1:8006:8006 \
             -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
             -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -e QMP=/storage/issue2365-boot-qmp.sock \
             -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
             "$image"
           for i in $(seq 1 400); do
@@ -146,6 +119,51 @@ jobs:
           except (OSError,ValueError): sys.exit(1)
           PY
             then break; fi
+            # Preserve pre-guest boot evidence without sending input or modifying VM state.
+            case "$i" in
+              8|24|48|96|192|320)
+                if ! test -e "$ROOT/shared/issue2365-upgrade.json" && ! test -e "$ROOT/shared/issue2365-report.json"; then
+                  if sudo test -S "$ROOT/storage/issue2365-boot-qmp.sock"; then
+                    sudo timeout 15s python3 - "$ROOT/storage/issue2365-boot-qmp.sock" "$i" <<'QMP' || echo "BOOT_QMP_CAPTURE_FAILED=$i"
+          import json, socket, sys
+          sock_path, poll = sys.argv[1:]
+          with socket.socket(socket.AF_UNIX) as sock:
+              sock.settimeout(8)
+              sock.connect(sock_path)
+              with sock.makefile('rwb') as stream:
+                  def receive():
+                      line = stream.readline()
+                      if not line:
+                          raise RuntimeError('QMP disconnected')
+                      return json.loads(line)
+                  def command(name, arguments=None):
+                      request = {'execute': name, 'id': name}
+                      if arguments is not None:
+                          request['arguments'] = arguments
+                      stream.write((json.dumps(request) + '\n').encode())
+                      stream.flush()
+                      while True:
+                          response = receive()
+                          if response.get('id') == name:
+                              if 'error' in response:
+                                  raise RuntimeError(response['error'])
+                              return response['return']
+                  assert 'QMP' in receive()
+                  command('qmp_capabilities')
+                  print('BOOT_QMP_STATUS', poll, command('query-status'))
+                  command('screendump', {'filename': '/storage/issue2365-boot-' + poll + '.ppm'})
+          QMP
+                    if sudo test -s "$ROOT/storage/issue2365-boot-$i.ppm"; then
+                      sudo cp "$ROOT/storage/issue2365-boot-$i.ppm" "$ROOT/evidence/"
+                      sudo chmod a+r "$ROOT/evidence/issue2365-boot-$i.ppm"
+                    fi
+                  else
+                    echo "BOOT_QMP_SOCKET_UNAVAILABLE=$i"
+                  fi
+                  sudo du -h "$ROOT/storage" || true
+                fi
+                ;;
+            esac
             if (( i % 8 == 0 )); then
               echo "GUEST_POLL=$i"
               cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
@@ -360,10 +378,27 @@ jobs:
             print('LIFECYCLE_VIEW_REPLACEMENT_NOT_OBSERVED')
           width=r.get('CustomWidth',{})
           print('CUSTOM_WIDTH_STATUS',width.get('Completed'),width.get('Error'),width.get('FailureLine'))
-          for sample in width.get('Checks',[]):
-            print('CUSTOM_WIDTH_SAMPLE',sample['RequestedWidth'],sample['ActualWidth'],sample['ToolbarWidth'],sample['FullyVisible'],sample['Clipped'])
+          samples=width.get('Checks',[])
+          for sample in samples:
+            print('CUSTOM_WIDTH_SAMPLE',sample)
+          assert width.get('Completed') and len(samples)==4,('CUSTOM_WIDTH_HARNESS_OR_LAYOUT_FAILURE',width.get('Error'),width.get('FailureLine'))
+          assert [s['RequestedWidth'] for s in samples[:3]]==[960,640,420]
+          for sample in samples:
+            buttons=sample['Buttons']
+            assert [b['Index'] for b in buttons]==list(range(12)),sample
+            assert sample['Clipped']+sample['FullyVisible']+sample['HitMismatch']==12,sample
+            assert sample['VisibleWidth']<=sample['ClientWidth'],sample
+            capture=sample['Capture']
+            w,h,_=bmp(Path(sys.argv[1]).with_name(capture['File']))
+            assert (w,h)==(capture['Width'],capture['Height']) and w==sample['VisibleWidth'],capture
+            assert all(len(b['Hits'])==3 for b in buttons if b['Fits']),sample
+            if sample['RequestedWidth']!=sample['ActualWidth']:
+              print('CUSTOM_WIDTH_WINDOW_CLAMPED',sample['RequestedWidth'],sample['ActualWidth'])
+          assert all(s['FullyVisible']>0 for s in samples), 'No accessible button in at least one width'
+          assert all(s['HitMismatch']==0 for s in samples), 'Fully visible button hit ownership mismatch'
           print('CUSTOM_WIDTH_CLIPPING_OBSERVED',width.get('ClippedObserved'))
-          assert width.get('Completed') and len(width.get('Checks',[]))==4,('CUSTOM_WIDTH_HARNESS_OR_LAYOUT_FAILURE',width.get('Error'))
+          if not width.get('ClippedObserved'):
+            print('CUSTOM_WIDTH_OVERFLOW_NOT_REPRODUCED; no conclusion about overflow access')
           assert not duplicates, ('RESIZE_PRODUCT_FAILURE',duplicates)
           assert not settled_limited, ('RESIZE_HARNESS_FAILURE',settled_limited)
           assert not layout_failures, ('FLICKER_GEOMETRY_FAILURE',layout_failures)
@@ -384,14 +419,16 @@ jobs:
             sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
           fi
           cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/installer.sha256" "$ROOT/shared/source.sha" "$ROOT/evidence/" 2>/dev/null || true
           cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
           cp "$ROOT/shared/"resize-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"custom-width-*.bmp "$ROOT/evidence/" 2>/dev/null || true
           df -h "$ROOT" > "$ROOT/evidence/disk.txt"
           sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: issue2365-lifecycle-hardening-evidence
+          name: issue2365-custom-width-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
