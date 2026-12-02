@@ -1,4 +1,4 @@
-name: Issue 2365 Resize Repaint Validation (26H2)
+name: Issue 2365 Lifecycle Hardening Validation (26H2)
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-resize-repaint
+      - research/issue-2365-lifecycle-hardening
     paths:
       - '.github/tests/issue2365-clean-target-ready.txt'
 
@@ -55,7 +55,7 @@ jobs:
           (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
       - uses: actions/upload-artifact@v7
         with:
-          name: issue2365-resize-repaint-setup
+          name: issue2365-lifecycle-hardening-setup
           path: |
             Src/Setup/Final/OpenShellSetup*.exe
             Src/Setup/Final/installer.sha256
@@ -86,7 +86,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
       - uses: actions/download-artifact@v8
         with:
-          name: issue2365-resize-repaint-setup
+          name: issue2365-lifecycle-hardening-setup
           path: ${{ runner.temp }}/issue2365/shared
       - name: Confirm candidate source identity
         shell: bash
@@ -231,8 +231,14 @@ jobs:
           actions=f.get('Actions',[])
           print('FLICKER_PROBE_STATUS',f.get('Completed'),f.get('Error'))
           assert f.get('Completed'),(f.get('Error'),f.get('FailureLine'),[a.get('Mode') for a in actions])
-          assert [a['Mode'] for a in actions]==['IDLE','SELECT','OPEN','REFRESH'],[a['Mode'] for a in actions]
+          modes=['IDLE','SELECT','OPEN','REFRESH']
+          assert list(dict.fromkeys(a['Mode'] for a in actions))==modes,[a['Mode'] for a in actions]
+          assert [modes.index(a['Mode']) for a in actions]==sorted(modes.index(a['Mode']) for a in actions)
+          for mode in modes:
+            attempts=[a for a in actions if a['Mode']==mode]
+            assert 1<=len(attempts)<=3 and [a['Attempt'] for a in attempts]==list(range(1,len(attempts)+1)), mode
           layout_failures=[]
+          coverage_by_mode={m:[] for m in modes}
           for a in actions:
             rows=[dict(zip(f['Columns'].split(','),s.split(','))) for s in a['Samples']]
             assert all(len(s.split(','))==len(f['Columns'].split(',')) for s in a['Samples'])
@@ -252,8 +258,9 @@ jobs:
             for x in unusual:
               print('FLICKER_GEOMETRY_ANOMALY',a['Mode'],x)
             print('FLICKER_GEOMETRY_OBSERVED_SAMPLES',a['Mode'],len(unusual))
-            if max(gaps)>50 or len(valid)!=len(rows):
-              layout_failures.append((a['Mode'],'insufficient geometry coverage',max(gaps),len(valid),len(rows)))
+            coverage_ok=max(gaps)<=50 and len(valid)==len(rows)
+            coverage_by_mode[a['Mode']].append(coverage_ok)
+            print('FLICKER_ATTEMPT_COVERAGE',a['Mode'],a['Attempt'],coverage_ok,max(gaps),len(valid),len(rows))
             if unusual:
               layout_failures.append((a['Mode'],'overlap or loss of hit ownership',len(unusual)))
             pixels=[dict(zip(f['PixelColumns'].split(','),s.split(','))) for s in a.get('PixelSamples',[])]
@@ -268,6 +275,10 @@ jobs:
               for x in pixel_valid:
                 if int(x['distinct_valid_colors'])<=2:
                   print('FLICKER_PIXEL_LOW_CONTRAST',a['Mode'],x['start_ms'],x['end_ms'],x['distinct_valid_colors'])
+          for mode,attempts in coverage_by_mode.items():
+            assert not any(attempts[:-1]), ('Unexpected replay after complete coverage',mode,attempts)
+            if not any(attempts):
+              layout_failures.append((mode,'insufficient geometry coverage after bounded retries',attempts))
           print('FLICKER_GEOMETRY_STATUS',layout_failures)
           # BMP evidence: compare non-background toolbar pixels against the
           # same horizontal position in the rows immediately below it.
@@ -338,6 +349,15 @@ jobs:
           print('RESIZE_DUPLICATE_REPRODUCED' if duplicates else 'RESIZE_DUPLICATE_NOT_DETECTED',duplicates)
           print('RESIZE_VISUAL_COVERAGE_LIMITED',limited)
           settled_limited=[v for v in limited if not v[0].endswith('-0')]
+          lifecycle=r.get('AlternateLifecycle',{})
+          print('ALTERNATE_LIFECYCLE_STATUS',lifecycle.get('Completed'),lifecycle.get('Error'),lifecycle.get('FailureLine'),'view changes',lifecycle.get('ViewChanges'))
+          checks=lifecycle.get('Checks',[])
+          for c in checks:
+            print('ALTERNATE_LIFECYCLE_CHECK',c['Label'],c['Actual'],c['Passed'],c.get('Host'),c.get('Toolbar'),c.get('Wrapper'))
+          assert lifecycle.get('Completed') and len(checks)==9,('LIFECYCLE_FAILURE',lifecycle.get('Error'),len(checks))
+          assert all(c['Passed'] and c['ActiveHosts']==c['ScreenToolbars']==c['VisibleToolbars']==c['VisibleWrappers']==1 and c['HostLayoutValid'] for c in checks)
+          if lifecycle.get('ViewChanges')==0:
+            print('LIFECYCLE_VIEW_REPLACEMENT_NOT_OBSERVED')
           assert not duplicates, ('RESIZE_PRODUCT_FAILURE',duplicates)
           assert not settled_limited, ('RESIZE_HARNESS_FAILURE',settled_limited)
           assert not layout_failures, ('FLICKER_GEOMETRY_FAILURE',layout_failures)
@@ -365,7 +385,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: issue2365-resize-repaint-evidence
+          name: issue2365-lifecycle-hardening-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

@@ -1,1 +1,1 @@
-Validate resize repaint and persistent duplicate detection on 26H2.
+Validate host/view lifecycle, initialisation retries, navigation and restore; preserve previous visual checks.

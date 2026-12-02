@@ -1544,13 +1544,10 @@ void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 	if (FindChildWindow(m_TopWindow,REBARCLASSNAME))
 		return;
 
-	m_bProbedAlternateBand=true;
-	m_AlternateHost=host;
 	if (!SetWindowSubclass(host,AlternateHostProc,(UINT_PTR)this,0))
-	{
-		m_AlternateHost=NULL;
 		return;
-	}
+	m_AlternateHost=host;
+	m_bProbedAlternateBand=true;
 	// The initial document event occurs before ShellTabWindowClass has a size.
 	m_AlternateTicks=0;
 	if (!SetTimer(host,(UINT_PTR)this,250,NULL))
@@ -1560,25 +1557,62 @@ void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 bool CExplorerBHO::LayoutAlternateBand( void )
 {
 	HWND host=m_AlternateHost;
-	if (!IsWindowVisible(host))
+	if (!IsWindowVisible(host) || GetWindowThreadProcessId(host,NULL)!=GetCurrentThreadId())
 		return false;
-	HWND view=FindWindowEx(host,NULL,L"DUIViewWndClassName",NULL);
+
+	// A tab can replace its content HWND without destroying the tab host.
+	// Only attach to one unambiguous visible direct content child.
+	HWND view=NULL;
+	for (HWND child=NULL;(child=FindWindowEx(host,child,L"DUIViewWndClassName",NULL))!=NULL;)
+	{
+		if (!IsWindowVisible(child))
+			continue;
+		if (view)
+		{
+			view=NULL;
+			break;
+		}
+		view=child;
+	}
+	if (view && GetWindowThreadProcessId(view,NULL)!=GetCurrentThreadId())
+		view=NULL;
+	if (m_AlternateBand && (view!=m_AlternateView || !m_AlternateBand->IsWindow() ||
+		GetParent(m_AlternateBand->m_hWnd)!=host || !IsWindow(m_AlternateBand->GetToolbar()) ||
+		GetParent(m_AlternateBand->GetToolbar())!=m_AlternateBand->m_hWnd))
+	{
+		ClearAlternateLayout();
+		if (m_AlternateHost!=host)
+			return false;
+	}
 	RECT rc, client;
-	if (!IsWindowVisible(view) || !GetClientRect(host,&client) || !GetWindowRect(view,&rc))
+	if (!IsWindowVisible(view) || GetParent(view)!=host || !GetClientRect(host,&client) || !GetWindowRect(view,&rc))
 		return false;
 	MapWindowPoints(NULL,host,(POINT*)&rc,2);
 	// Explorer can replace the reserved rectangle during navigation or resizing.
-	// Keep the existing toolbar and reserve space again only for the known view.
 	if (m_AlternateBand)
 	{
-		if (view!=m_AlternateView || !m_AlternateBand->IsWindow())
-			return false;
 		HWND toolbar=m_AlternateBand->GetToolbar();
 		int height=m_AlternateReserved.top-m_AlternateOriginal.top;
 		if (!IsWindow(toolbar) || height<=0)
 			return false;
 		if (EqualRect(&rc,&m_AlternateReserved) && rc.right==client.right)
-			return true;
+		{
+			RECT wrapper, buttons;
+			if (GetWindowRect(m_AlternateBand->m_hWnd,&wrapper) && GetWindowRect(toolbar,&buttons))
+			{
+				MapWindowPoints(NULL,host,(POINT*)&wrapper,2);
+				MapWindowPoints(NULL,host,(POINT*)&buttons,2);
+				RECT expected={0,0,client.right,height};
+				if (EqualRect(&wrapper,&expected) && EqualRect(&buttons,&expected) &&
+					IsWindowVisible(m_AlternateBand->m_hWnd) && IsWindowVisible(toolbar))
+					return true;
+				if (::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,client.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW) &&
+					::SetWindowPos(toolbar,HWND_TOP,0,0,client.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW))
+					return true;
+			}
+			ClearAlternateLayout();
+			return false;
+		}
 		if (rc.top!=0 || rc.left!=0 || rc.right!=client.right || rc.bottom>client.bottom || rc.bottom<100 || height>rc.bottom/2)
 			return false;
 		RECT reserved=rc;
@@ -1588,8 +1622,12 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 			return false;
 		m_AlternateOriginal=rc;
 		m_AlternateReserved=reserved;
-		::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-		::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+		if (!::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
+			!::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW))
+		{
+			ClearAlternateLayout();
+			return false;
+		}
 		// Queue a repaint only after repairing the native content rectangle.
 		RedrawWindow(view,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 		return true;
@@ -1614,8 +1652,18 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 	int height=item.bottom;
 	RECT reserved=rc;
 	reserved.top+=height;
+	// Install the hook before changing native geometry. If it cannot be
+	// installed, leave the original content layout untouched.
+	if (!SetWindowSubclass(view,AlternateViewProc,(UINT_PTR)this,0))
+	{
+		band->DestroyWindow();
+		band->Clear();
+		delete band;
+		return false;
+	}
 	if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE))
 	{
+		RemoveWindowSubclass(view,AlternateViewProc,(UINT_PTR)this);
 		band->DestroyWindow();
 		band->Clear();
 		delete band;
@@ -1625,44 +1673,56 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 	m_AlternateView=view;
 	m_AlternateOriginal=rc;
 	m_AlternateReserved=reserved;
-	// Reserve the toolbar row before native content layout changes become visible.
-	if (GetWindowThreadProcessId(view,NULL)==GetCurrentThreadId())
-		SetWindowSubclass(view,AlternateViewProc,(UINT_PTR)this,0);
-	::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-	::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+	if (!::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
+		!::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW))
+	{
+		ClearAlternateLayout();
+		return false;
+	}
 	band->UpdateToolbar();
 	return true;
 }
 
+// Release the current toolbar/view pair without stopping the host timer.
+// A subsequent layout pass can attach to a replacement content window.
+void CExplorerBHO::ClearAlternateLayout( void )
+{
+	HWND host=m_AlternateHost, view=m_AlternateView;
+	RECT original=m_AlternateOriginal, reserved=m_AlternateReserved;
+	CBandWindow *band=m_AlternateBand;
+	m_AlternateView=NULL;
+	m_AlternateBand=NULL;
+	SetRectEmpty(&m_AlternateOriginal);
+	SetRectEmpty(&m_AlternateReserved);
+	if (IsWindow(view))
+		RemoveWindowSubclass(view,AlternateViewProc,(UINT_PTR)this);
+	if (band)
+	{
+		if (band->IsWindow()) band->DestroyWindow();
+		band->Clear();
+		delete band;
+	}
+	// Do not restore an unrelated or independently relaid-out native view.
+	RECT rc;
+	if (IsWindow(host) && IsWindow(view) && GetParent(view)==host && GetWindowRect(view,&rc))
+	{
+		MapWindowPoints(NULL,host,(POINT*)&rc,2);
+		if (EqualRect(&rc,&reserved))
+			SetWindowPos(view,NULL,original.left,original.top,original.right-original.left,original.bottom-original.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+	}
+}
+
 void CExplorerBHO::ClearAlternateBand( void )
 {
-	if (IsWindow(m_AlternateView))
-		RemoveWindowSubclass(m_AlternateView,AlternateViewProc,(UINT_PTR)this);
 	if (IsWindow(m_AlternateHost))
 	{
 		KillTimer(m_AlternateHost,(UINT_PTR)this);
 		RemoveWindowSubclass(m_AlternateHost,AlternateHostProc,(UINT_PTR)this);
 	}
-	if (m_AlternateBand)
-	{
-		CBandWindow *band=m_AlternateBand;
-		m_AlternateBand=NULL;
-		if (band->IsWindow()) band->DestroyWindow();
-		band->Clear();
-		delete band;
-	}
-	// Restore only if Explorer has not already changed the layout.
-	RECT rc;
-	if (IsWindow(m_AlternateHost) && IsWindow(m_AlternateView) && GetParent(m_AlternateView)==m_AlternateHost && GetWindowRect(m_AlternateView,&rc))
-	{
-		MapWindowPoints(NULL,m_AlternateHost,(POINT*)&rc,2);
-		if (EqualRect(&rc,&m_AlternateReserved))
-		{
-			const RECT &old=m_AlternateOriginal;
-			SetWindowPos(m_AlternateView,NULL,old.left,old.top,old.right-old.left,old.bottom-old.top,SWP_NOZORDER|SWP_NOACTIVATE);
-		}
-	}
-	m_AlternateHost=m_AlternateView=NULL;
+	ClearAlternateLayout();
+	m_AlternateHost=NULL;
+	m_bProbedAlternateBand=false;
+	m_AlternateTicks=0;
 }
 
 LRESULT CALLBACK CExplorerBHO::AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
@@ -1683,8 +1743,18 @@ LRESULT CALLBACK CExplorerBHO::AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM w
 	{
 		// Keep observing the tab host after initial activation. Explorer
 		// may reset its content rectangle asynchronously after WM_SIZE.
-		if (!pThis->LayoutAlternateBand() && !pThis->m_AlternateBand && ++pThis->m_AlternateTicks>=40)
-			KillTimer(hWnd,uIdSubclass);
+		if (pThis->m_bAlternateLayoutBusy)
+			return 0;
+		pThis->m_bAlternateLayoutBusy=true;
+		bool success=pThis->LayoutAlternateBand();
+		pThis->m_bAlternateLayoutBusy=false;
+		if (pThis->m_AlternateHost==hWnd)
+		{
+			if (success)
+				pThis->m_AlternateTicks=0;
+			else if (!pThis->m_AlternateBand && ++pThis->m_AlternateTicks>=40)
+				pThis->ClearAlternateBand();
+		}
 		return 0;
 	}
 	if (uMsg==WM_NCDESTROY)

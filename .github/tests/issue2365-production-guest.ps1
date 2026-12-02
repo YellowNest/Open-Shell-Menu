@@ -464,6 +464,15 @@ function TestFlicker($window) {
         $record.Host=$tabHostHwnd.ToInt64()
         $record.Toolbar=$toolbar.ToInt64()
         foreach($mode in @('IDLE','SELECT','OPEN','REFRESH')) {
+            for($trial=1;$trial -le 3;$trial++){
+            if($trial -gt 1){
+                # Restore the input state before replaying a deficient sample.
+                if($mode -eq 'OPEN'){SetActiveTabPath $keys $top $parent}
+                elseif($mode -in @('IDLE','SELECT')){
+                    SetActiveTabPath $keys $top $child
+                    SetActiveTabPath $keys $top $parent
+                }
+            }
             $point=$null
             if($mode -ne 'REFRESH'){
                 for($attempt=0;$attempt -lt 10;$attempt++){
@@ -471,7 +480,7 @@ function TestFlicker($window) {
                 }
                 Require ($null -ne $point) 'No verified content item'
             }
-            $a=[ordered]@{Mode=$mode;Point=$point;ClickMs=@();Samples=@()}
+            $a=[ordered]@{Mode=$mode;Attempt=$trial;Point=$point;ClickMs=@();Samples=@()}
             Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before flicker sample'
             if($null -ne $point){Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to folder'}
             Start-Sleep -Milliseconds 250
@@ -507,6 +516,20 @@ function TestFlicker($window) {
             $a.Actual=ReadActiveTabPath $keys $top
             Require ($a.Actual -eq $expected) ('Unexpected path after '+$mode+': '+$a.Actual)
             Publish ('FLICKER_'+$mode+'_RECORDED')
+            # Keep all attempts. Only replay if coverage, not the action result,
+            # is deficient. The host validator examines anomalies in every trial.
+            $maxGap=0
+            $lastStart=-1
+            $foregroundCount=0
+            foreach($sampleRow in $a.Samples){
+                $fields=$sampleRow.Split(',')
+                $sampleStart=[long]$fields[0]
+                if($lastStart -ge 0){$maxGap=[Math]::Max($maxGap,($sampleStart-$lastStart))}
+                $lastStart=$sampleStart
+                if([long]$fields[2] -eq $top.ToInt64()){$foregroundCount++}
+            }
+            if($maxGap -le 50 -and $foregroundCount -eq $a.Samples.Count){break}
+            }
         }
         $record.Completed=$true
     }catch{
@@ -599,6 +622,45 @@ function TestResizeVisual($window) {
     }
     $state.ResizeVisual=$record
     Publish 'RESIZE_VISUAL_RECORDED'
+}
+
+
+function TestAlternateLifecycle($window) {
+    $record=[ordered]@{Completed=$false;Checks=@();ViewChanges=0}
+    try {
+        $keys=New-Object -ComObject WScript.Shell
+        $top=[IntPtr][long]$window.HWND
+        ActivateTestExplorer $top
+        $parent='C:\Users\Public\Documents\Issue2365Flicker'
+        $child=Join-Path $parent 'ChildFolder'
+        $previousView=0
+        foreach($path in @('C:\Windows','C:\Users',$parent,$child,'C:\','C:\Windows\System32',$parent,$child)){
+            SetActiveTabPath $keys $top $path
+            $check=CheckActiveTab $window $keys $top ('LIFECYCLE_'+$record.Checks.Count) $path
+            $record.Checks+=@($check)
+            Require ($check.Passed -and $check.VisibleHosts -eq 1) ('Invalid toolbar after navigation: '+$path)
+            $active=@($check.HostEvidence|Where-Object {$_.Host.Handle -eq $check.Host})
+            Require ($active.Count -eq 1 -and $active[0].Layouts.Count -eq 1) 'Ambiguous lifecycle view'
+            $viewHandle=[long]$active[0].Layouts[0].View.Handle
+            Require ($viewHandle -ne 0) 'Missing content HWND'
+            if($previousView -ne 0 -and $viewHandle -ne $previousView){$record.ViewChanges++}
+            $previousView=$viewHandle
+        }
+        [void][BandProbe]::ShowWindow($top,6)
+        Start-Sleep -Milliseconds 750
+        Require ([BandProbe]::IsIconic($top)) 'Minimize did not occur'
+        [void][BandProbe]::ShowWindow($top,9)
+        ActivateTestExplorer $top
+        $check=CheckActiveTab $window $keys $top 'LIFECYCLE_RESTORE' $child
+        $record.Checks+=@($check)
+        Require ($check.Passed -and $check.VisibleHosts -eq 1) 'Invalid toolbar after restore'
+        $record.Completed=$true
+    }catch{
+        $record.Error=$_.Exception.Message
+        $record.FailureLine=$_.InvocationInfo.ScriptLineNumber
+    }
+    $state.AlternateLifecycle=$record
+    Publish 'ALTERNATE_LIFECYCLE_RECORDED'
 }
 
 function WaitFolder($shell,[string]$path) {
@@ -997,6 +1059,7 @@ public static class BandProbe {
     Require ([BandProbe]::IsWindow([IntPtr][long]$flickerWindow.HWND)) 'Fresh flicker Explorer window unavailable'
     TestFlicker $flickerWindow
     TestResizeVisual $flickerWindow
+    TestAlternateLifecycle $flickerWindow
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'

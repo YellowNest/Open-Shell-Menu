@@ -139,6 +139,8 @@ private:
 	HWND m_AlternateHost=NULL, m_AlternateView=NULL;
 	RECT m_AlternateOriginal={}, m_AlternateReserved={};
 	int m_AlternateTicks=0;
+	bool m_bAlternateLayoutBusy=false;
+	void ClearAlternateLayout( void );
 	void ProbeAlternateBand( IShellView *pView );
 	bool LayoutAlternateBand( void );
 	void ClearAlternateBand( void );
