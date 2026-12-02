@@ -1,4 +1,4 @@
-name: Issue 2365 Event-driven Layout Validation
+name: Issue 2365 Resize Duplicate Reproduction (26H2)
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-flicker-fix
+      - research/issue-2365-resize-repro
     paths:
       - '.github/tests/issue2365-clean-target-ready.txt'
 
@@ -20,50 +20,8 @@ jobs:
       - name: Validate diagnostic harness before VM provisioning
         shell: powershell
         run: .github/tests/issue2365-flicker-preflight.ps1
-  build-candidate:
-    needs: preflight
-    runs-on: windows-2022
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Prepare build version
-        shell: pwsh
-        run: |
-          $tag = git describe --tags --abbrev=0
-          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
-          $v = [version]$tag.Substring(1)
-          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Build binaries
-        shell: cmd
-        run: Src\Setup\BuildBinaries.bat
-      - name: Build installers
-        shell: cmd
-        run: Src\Setup\_BuildEnglish.bat
-      - name: Build setup
-        shell: cmd
-        run: Src\Setup\BuildArchives.bat
-      - name: Record installer and source identity
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
-          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
-          $dir=$installers[0].Directory.FullName
-          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
-          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
-      - uses: actions/upload-artifact@v7
-        with:
-          name: issue2365-flicker-fix-setup
-          path: |
-            Src/Setup/Final/OpenShellSetup*.exe
-            Src/Setup/Final/installer.sha256
-            Src/Setup/Final/source.sha
-          if-no-files-found: error
-          retention-days: 7
   native-win11:
-    needs: build-candidate
+    needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -87,14 +45,24 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: issue2365-flicker-fix-setup
+          repository: YellowNest/Open-Shell-Menu
+          run-id: 46741233894
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
-      - name: Confirm candidate source identity
+      - name: Confirm exact tested build and installer identity
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
-          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$(git rev-parse HEAD)"
-          echo "CANDIDATE_BUILD_SHA=$(git rev-parse HEAD)"
+          expected=e22d118596a883e002f387dd89e44dd4666c7907
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$expected"
+          test "$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")" = d920533f236427dc5e65b63cc797c89efc85621198e5f02fffc18dcc873176e9
+          git diff --exit-code "$expected" HEAD -- Src/
+          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/15538422367 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:105afe762f1ae9a24cc49ea0683f12e52d950d607fa2338c9669c4c138acf340 false"
+          gh api repos/YellowNest/Open-Shell-Menu/actions/runs/46741233894 --jq '.head_sha + " " + .conclusion' | grep -Fx "$expected success"
+          echo "CANDIDATE_BUILD_SHA=$expected"
       - name: Download verified 26H2 media and servicing packages
         shell: bash
         run: |
@@ -270,6 +238,67 @@ jobs:
                   print('FLICKER_PIXEL_LOW_CONTRAST',a['Mode'],x['start_ms'],x['end_ms'],x['distinct_valid_colors'])
           assert not layout_failures,layout_failures
           print('FLICKER_GEOMETRY_REGRESSION_PASS (sampled navigation and F5)')
+
+          # BMP evidence: compare non-background toolbar pixels against the
+          # same horizontal position in the rows immediately below it.
+          # Compare each result with the refresh control at identical size.
+          import struct
+          def bmp(path):
+            b=path.read_bytes()
+            offset=struct.unpack_from('<I',b,10)[0]
+            width,height,planes,bits,compression=struct.unpack_from('<iiHHI',b,18)
+            assert b[:2]==b'BM' and planes==1 and bits==24 and compression==0 and width>0 and height!=0, path
+            stride=(width*3+3)&~3
+            assert len(b)>=offset+stride*abs(height),path
+            def pixel(x,y):
+              row=abs(height)-1-y if height>0 else y
+              i=offset+row*stride+x*3
+              return tuple(b[i:i+3])
+            return width,abs(height),pixel
+          def score(width, height, pixel, row):
+            # Background comes from the same scanline near the right edge.
+            # Sample only left-side distinctive pixels (buttons/icons).
+            def close(a,b): return max(abs(x-y) for x,y in zip(a,b))<=8
+            points=[(x,y,pixel(x,y)) for y in range(2,row-2,2)
+                    for x in range(4,min(200,width-8),2)
+                    if not close(pixel(x,y),pixel(width-4,y))]
+            if len(points)<30: return len(points),None,None
+            scores=[(sum(close(c,pixel(x,y+d)) for x,y,c in points)/len(points),d)
+                    for d in range(row-2,min(2*row+1,height-row+2))]
+            best=max(scores)
+            return len(points),round(best[0],4),best[1]
+          # Positive/negative control: a synthetic duplicate vs a blank lower row.
+          def fixture(duplicate):
+            return lambda x,y: (20,40,60) if (duplicate or y<20) and x<60 and 4<=y%20<16 else (240,240,240)
+          assert score(240,60,fixture(True),20)[1]==1.0
+          assert score(240,60,fixture(False),20)[1]==0.0
+          vis=r.get('ResizeVisual',{})
+          print('RESIZE_VISUAL_STATUS',vis.get('Completed'),vis.get('Error'),vis.get('FailureLine'),vis.get('Drags'))
+          assert vis.get('Completed'),('RESIZE_HARNESS_FAILURE',vis.get('Error'),vis.get('FailureLine'))
+          captures=vis['Captures']
+          assert len(captures)==17 and len(vis['Drags'])==4, 'Incomplete resize evidence'
+          results={}
+          for c in captures:
+            width,height,pixel=bmp(Path(sys.argv[1]).with_name(c['File']))
+            assert width==c['Width'] and height==3*c['RowHeight'],c['Label']
+            n,s,offset=score(width,height,pixel,c['RowHeight'])
+            results[c['Label']]=(n,s,offset)
+            print('RESIZE_VISUAL_SAMPLE',c['Label'],'distinctive',n,'match',s,'offset',offset,'toolbars',c['VisibleToolbars'],'wrappers',c['VisibleWrappers'])
+          duplicates=[]
+          for c in captures:
+            if c['VisibleToolbars']!=1 or c['VisibleWrappers']!=1:
+              duplicates.append((c['Label'],'HWND_COUNT',c['VisibleToolbars'],c['VisibleWrappers']))
+            if c['Label']=='baseline' or c['Label'].endswith('-refresh'): continue
+            control=c['Label'].rsplit('-',1)[0]+'-refresh'
+            n,s,offset=results[c['Label']]
+            cn,cs,co=results[control]
+            if s is not None and cs is not None and s>=0.80 and s-cs>=0.35:
+              duplicates.append((c['Label'],'PIXEL_DUPLICATE',s,cs,offset))
+          print('RESIZE_DUPLICATE_REPRODUCED' if duplicates else 'RESIZE_DUPLICATE_NOT_DETECTED',duplicates)
+          if any(v[1] is None for v in results.values()):
+            print('RESIZE_VISUAL_COVERAGE_LIMITED: inspect BMP artifacts; no absence claim')
+          assert not duplicates, duplicates
+
           PY
       - name: Collect evidence
         if: always()
@@ -285,12 +314,13 @@ jobs:
           fi
           cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
           cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"resize-*.bmp "$ROOT/evidence/" 2>/dev/null || true
           df -h "$ROOT" > "$ROOT/evidence/disk.txt"
           sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: issue2365-flicker-fix-evidence
+          name: issue2365-resize-repro-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

@@ -517,6 +517,90 @@ function TestFlicker($window) {
     Publish 'FLICKER_PROBE_RECORDED'
 }
 
+
+# Reproduce the reported persistent duplicate toolbar with real non-client
+# mouse resizing; keep raw images and actual HWND counts separately.
+function CaptureResizeEvidence($window,[IntPtr]$top,[IntPtr]$toolbar,[string]$label,[string]$outDir) {
+    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground during resize'
+    $rect=New-Object 'BandProbe+Rect'
+    Require ([BandProbe]::GetWindowRect($toolbar,[ref]$rect)) 'Toolbar rectangle unavailable'
+    $rowHeight=$rect.Bottom-$rect.Top
+    $width=[Math]::Min(600,$rect.Right-$rect.Left)
+    Require ($width -ge 200 -and $rowHeight -ge 12) 'Insufficient capture geometry'
+    $height=3*$rowHeight
+    $bmp=[System.Drawing.Bitmap]::new($width,$height,[System.Drawing.Imaging.PixelFormat]::Format24bppRgb)
+    $graphics=[System.Drawing.Graphics]::FromImage($bmp)
+    $file='resize-'+$label+'.bmp'
+    try {
+        $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$bmp.Size)
+        $bmp.Save((Join-Path $outDir $file),[System.Drawing.Imaging.ImageFormat]::Bmp)
+    }finally{$graphics.Dispose();$bmp.Dispose()}
+    Snapshot $window ('RESIZE_VISUAL: '+$label) $true
+    $sample=$state.ResizeSnapshots[-1]
+    $visible=@($sample.AlternateLayout|Where-Object {$_.Toolbar.Visible})
+    $wrappers=@($sample.BandWindows|Where-Object {$_.Visible})
+    return @{Label=$label;File=$file;RowHeight=$rowHeight;Width=$width;Toolbar=$toolbar.ToInt64();VisibleToolbars=$visible.Count;VisibleWrappers=$wrappers.Count;Layouts=$visible}
+}
+function TestResizeVisual($window) {
+    $record=[ordered]@{Completed=$false;Captures=@();Drags=@()}
+    try {
+        Add-Type -AssemblyName System.Drawing
+        $keys=New-Object -ComObject WScript.Shell
+        $top=[IntPtr][long]$window.HWND
+        [void][BandProbe]::ShowWindow($top,9)
+        ActivateTestExplorer $top
+        $child='C:\Users\Public\Documents\Issue2365Flicker\ChildFolder'
+        SetActiveTabPath $keys $top $child
+        $check=CheckActiveTab $window $keys $top 'RESIZE_VISUAL_START' $child
+        Require $check.Passed 'Invalid resize baseline'
+        $toolbar=[IntPtr][long]$check.Toolbar
+        $outDir=$null
+        foreach($root in $roots) {if(Test-Path $root){$outDir=$root;break}}
+        Require ($null -ne $outDir) 'Evidence share unavailable'
+        $record.Captures+=@(CaptureResizeEvidence $window $top $toolbar 'baseline' $outDir)
+        foreach($mode in @('shrink','grow','shrink2','grow2')){
+            $before=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($top,[ref]$before)) 'Explorer bounds unavailable'
+            $x=0;$y=0;$found=$false
+            foreach($offset in @(2,4,6,8)){
+                $x=$before.Right-$offset;$y=$before.Bottom-$offset
+                if([BandProbe]::NonClientHit($top,$x,$y) -eq 17){$found=$true;break}
+            }
+            Require $found 'No hit-tested bottom-right resize border'
+            Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot position resize cursor'
+            $delta=if($mode.StartsWith('shrink')){-96}else{96}
+            [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+            try {
+                for($step=1;$step -le 8;$step++){
+                    $d=[int]($delta*$step/8)
+                    Require ([BandProbe]::SetCursorPos($x+$d,$y+$d)) 'Cannot move resize cursor'
+                    Start-Sleep -Milliseconds 70
+                }
+            }finally{[BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
+            $after=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($top,[ref]$after)) 'Explorer bounds unavailable after resize'
+            $dx=($after.Right-$after.Left)-($before.Right-$before.Left)
+            $dy=($after.Bottom-$after.Top)-($before.Bottom-$before.Top)
+            $record.Drags+=@{Mode=$mode;WidthDelta=$dx;HeightDelta=$dy}
+            Require (($dx*$delta -gt 0) -and ($dy*$delta -gt 0) -and [Math]::Abs($dx) -ge 30 -and [Math]::Abs($dy) -ge 30) 'Mouse drag did not change both dimensions'
+            foreach($delay in @(0,250,1000)){
+                if($delay){Start-Sleep -Milliseconds $delay}
+                $record.Captures+=@(CaptureResizeEvidence $window $top $toolbar ($mode+'-'+$delay) $outDir)
+            }
+            $keys.SendKeys('{F5}')
+            Start-Sleep -Milliseconds 1000
+            $record.Captures+=@(CaptureResizeEvidence $window $top $toolbar ($mode+'-refresh') $outDir)
+            Publish ('RESIZE_VISUAL_'+$mode)
+        }
+        $record.Completed=$true
+    }catch{
+        $record.Error=$_.Exception.Message
+        $record.FailureLine=$_.InvocationInfo.ScriptLineNumber
+    }
+    $state.ResizeVisual=$record
+    Publish 'RESIZE_VISUAL_RECORDED'
+}
+
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -912,6 +996,7 @@ public static class BandProbe {
     Start-Sleep -Seconds 12
     Require ([BandProbe]::IsWindow([IntPtr][long]$flickerWindow.HWND)) 'Fresh flicker Explorer window unavailable'
     TestFlicker $flickerWindow
+    TestResizeVisual $flickerWindow
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'
