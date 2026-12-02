@@ -1,4 +1,4 @@
-name: Issue 2365 Resize Repaint 25H2 Regression
+name: Issue 2365 Resize Repaint 25H2 Coverage Retry
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-resize-repaint-regression
+      - research/issue-2365-resize-repaint-regression-coverage
     paths:
       - '.github/tests/issue2365-clean-target-ready.txt'
 
@@ -179,8 +179,14 @@ jobs:
           actions=f.get('Actions',[])
           print('FLICKER_PROBE_STATUS',f.get('Completed'),f.get('Error'))
           assert f.get('Completed'),(f.get('Error'),f.get('FailureLine'),[a.get('Mode') for a in actions])
-          assert [a['Mode'] for a in actions]==['IDLE','SELECT','OPEN','REFRESH'],[a['Mode'] for a in actions]
+          modes=['IDLE','SELECT','OPEN','REFRESH']
+          assert list(dict.fromkeys(a['Mode'] for a in actions))==modes,[a['Mode'] for a in actions]
+          assert [modes.index(a['Mode']) for a in actions]==sorted(modes.index(a['Mode']) for a in actions)
+          for mode in modes:
+            attempts=[a for a in actions if a['Mode']==mode]
+            assert 1<=len(attempts)<=3 and [a['Attempt'] for a in attempts]==list(range(1,len(attempts)+1)), mode
           layout_failures=[]
+          coverage_by_mode={m:[] for m in modes}
           for a in actions:
             rows=[dict(zip(f['Columns'].split(','),s.split(','))) for s in a['Samples']]
             assert all(len(s.split(','))==len(f['Columns'].split(',')) for s in a['Samples'])
@@ -200,8 +206,9 @@ jobs:
             for x in unusual:
               print('FLICKER_GEOMETRY_ANOMALY',a['Mode'],x)
             print('FLICKER_GEOMETRY_OBSERVED_SAMPLES',a['Mode'],len(unusual))
-            if max(gaps)>50 or len(valid)!=len(rows):
-              layout_failures.append((a['Mode'],'insufficient geometry coverage',max(gaps),len(valid),len(rows)))
+            coverage_ok=max(gaps)<=50 and len(valid)==len(rows)
+            coverage_by_mode[a['Mode']].append(coverage_ok)
+            print('FLICKER_ATTEMPT_COVERAGE',a['Mode'],a['Attempt'],coverage_ok,max(gaps),len(valid),len(rows))
             if unusual:
               layout_failures.append((a['Mode'],'overlap or loss of hit ownership',len(unusual)))
             pixels=[dict(zip(f['PixelColumns'].split(','),s.split(','))) for s in a.get('PixelSamples',[])]
@@ -216,6 +223,10 @@ jobs:
               for x in pixel_valid:
                 if int(x['distinct_valid_colors'])<=2:
                   print('FLICKER_PIXEL_LOW_CONTRAST',a['Mode'],x['start_ms'],x['end_ms'],x['distinct_valid_colors'])
+          for mode,attempts in coverage_by_mode.items():
+            assert not any(attempts[:-1]), ('Unexpected replay after complete coverage',mode,attempts)
+            if not any(attempts):
+              layout_failures.append((mode,'insufficient geometry coverage after bounded retries',attempts))
           print('FLICKER_GEOMETRY_STATUS',layout_failures)
           # BMP evidence: compare non-background toolbar pixels against the
           # same horizontal position in the rows immediately below it.
@@ -313,7 +324,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: issue2365-resize-repaint-25h2-evidence
+          name: issue2365-resize-repaint-25h2-coverage-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

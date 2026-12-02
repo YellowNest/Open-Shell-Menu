@@ -1,1 +1,1 @@
-Run 25H2 regression using exact successful 26H2 repaint installer and equivalent visual evidence.
+Bounded in-guest coverage retry; preserve all attempts and strict geometry/resize gates.

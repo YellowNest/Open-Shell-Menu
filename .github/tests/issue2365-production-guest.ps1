@@ -464,6 +464,15 @@ function TestFlicker($window) {
         $record.Host=$tabHostHwnd.ToInt64()
         $record.Toolbar=$toolbar.ToInt64()
         foreach($mode in @('IDLE','SELECT','OPEN','REFRESH')) {
+            for($trial=1;$trial -le 3;$trial++){
+            if($trial -gt 1){
+                # Restore the input state before replaying a deficient sample.
+                if($mode -eq 'OPEN'){SetActiveTabPath $keys $top $parent}
+                elseif($mode -in @('IDLE','SELECT')){
+                    SetActiveTabPath $keys $top $child
+                    SetActiveTabPath $keys $top $parent
+                }
+            }
             $point=$null
             if($mode -ne 'REFRESH'){
                 for($attempt=0;$attempt -lt 10;$attempt++){
@@ -471,7 +480,7 @@ function TestFlicker($window) {
                 }
                 Require ($null -ne $point) 'No verified content item'
             }
-            $a=[ordered]@{Mode=$mode;Point=$point;ClickMs=@();Samples=@()}
+            $a=[ordered]@{Mode=$mode;Attempt=$trial;Point=$point;ClickMs=@();Samples=@()}
             Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before flicker sample'
             if($null -ne $point){Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to folder'}
             Start-Sleep -Milliseconds 250
@@ -507,6 +516,20 @@ function TestFlicker($window) {
             $a.Actual=ReadActiveTabPath $keys $top
             Require ($a.Actual -eq $expected) ('Unexpected path after '+$mode+': '+$a.Actual)
             Publish ('FLICKER_'+$mode+'_RECORDED')
+            # Keep all attempts. Only replay if coverage, not the action result,
+            # is deficient. The host validator examines anomalies in every trial.
+            $maxGap=0
+            $lastStart=-1
+            $foregroundCount=0
+            foreach($sampleRow in $a.Samples){
+                $fields=$sampleRow.Split(',')
+                $sampleStart=[long]$fields[0]
+                if($lastStart -ge 0){$maxGap=[Math]::Max($maxGap,($sampleStart-$lastStart))}
+                $lastStart=$sampleStart
+                if([long]$fields[2] -eq $top.ToInt64()){$foregroundCount++}
+            }
+            if($maxGap -le 50 -and $foregroundCount -eq $a.Samples.Count){break}
+            }
         }
         $record.Completed=$true
     }catch{
