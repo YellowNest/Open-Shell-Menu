@@ -1,7 +1,7 @@
 import {analyzeWindowsEvents} from "./analyze.mjs";
 function propertyTests(analyze) {
   let seed=0x5e11d0c, count=0;
-  function rand(n) { seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed%n; }
+  function rand(n) { seed=(Math.imul(seed,1664525)+1013904223)>>>0;return Math.floor((seed/4294967296)*n); }
   function check(condition,label) {if(!condition)throw Error(label);count++;}
   function shuffle(a) { const result=a.slice();for(let i=result.length-1;i>0;i--){const j=rand(i+1);[result[i],result[j]]=[result[j],result[i]];}return result; }
   for(let trial=0;trial<1000;trial++){
