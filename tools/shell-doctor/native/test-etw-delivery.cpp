@@ -2,6 +2,7 @@
 #include "etw-test-backend.h"
 #include <evntcons.h>
 #include "trace-buffer.h"
+#include "capture-loss.h"
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -156,6 +157,12 @@ int main() {
         check(finalStats.has_value(), "final ETW statistics available");
         check(finalStats->eventsLost == 0, "no final ETW event loss");
         check(finalStats->realtimeBuffersLost == 0, "no final ETW real-time buffer loss");
+        const auto loss = summarizeLoss(processed == ERROR_SUCCESS, finalStats->eventsLost,
+                                        finalStats->realtimeBuffersLost, capture.invalid, capture.records.dropped());
+        check(loss.lostEvents == 0 && !loss.truncated, "complete final capture");
+        const auto boundedLoss = summarizeLoss(processed == ERROR_SUCCESS, finalStats->eventsLost,
+                                        finalStats->realtimeBuffersLost, capture.invalid, capture.bounded.dropped());
+        check(boundedLoss.lostEvents == 0 && boundedLoss.truncated, "application loss distinct from ETW loss");
         unsigned seen = 0;
         for (std::size_t i = 0; i < capture.records.size(); ++i) {
             const auto& r = capture.records.data()[i];
