@@ -8,7 +8,9 @@ try {
  Start-Process explorer.exe -ArgumentList 'C:\Windows'
  Start-Sleep -Seconds 10
  & C:\OEM\modern-titlebar-probe.ps1 -OutputPath ($root+'explorer-titlebar.json')
- $r.Stage='PROBE_COMPLETE'
+ $r.Stage='MUTATION_FAILED'
+ & C:\OEM\modern-titlebar-mutation.ps1 -EvidenceRoot $root
+ $r.Stage='MUTATION_COMPLETE'
 }catch{$r.Failure=$_.Exception.Message}
 $r|ConvertTo-Json -Depth 5|Set-Content ($root+'issue2365-report.json') -Encoding UTF8
-if($r.Stage -ne 'PROBE_COMPLETE'){exit 1}
+if($r.Stage -ne 'MUTATION_COMPLETE'){exit 1}
