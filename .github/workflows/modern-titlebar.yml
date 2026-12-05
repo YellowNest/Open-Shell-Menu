@@ -179,3 +179,4 @@ jobs:
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
+# Trigger diagnostic run
