@@ -10,6 +10,7 @@ on:
       - research/modern-explorer-titlebar
     paths:
       - '.github/workflows/modern-titlebar.yml'
+      - '.github/tests/modern-titlebar-*'
 
 jobs:
   build-prototype:
