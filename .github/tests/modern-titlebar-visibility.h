@@ -111,8 +111,18 @@ public:
         // observes a change; the session must verify and roll back on failure.
         m_element=element.Handle; m_index=v->Index;
         hr=service->SetProperty(m_element,collapsed,m_index);
-        if (FAILED(hr)) { m_element=0; m_index=0; }
-        return hr;
+        if (FAILED(hr)) return hr; // caller must still inspect/restore
+        if (!Active()) return E_UNEXPECTED; // removed during the call
+        PropertyChain after;
+        hr=after.Read(service,m_element);
+        if (FAILED(hr)) return hr;
+        const auto* changed=FindVisibility(after,local);
+        if (!changed || !local || changed->Index!=m_index ||
+            !Equals(changed->Type,L"Microsoft.UI.Xaml.Visibility") ||
+            !Equals(changed->Value,L"Collapsed") ||
+            after.sources[changed->PropertyChainIndex].Source!=BaseValueSourceLocal)
+            return E_UNEXPECTED;
+        return S_OK;
     }
 
     HRESULT Restore(IVisualTreeService* service)
@@ -125,6 +135,12 @@ public:
         if (FAILED(hr)) return hr;
         bool local=false;
         const auto* v=FindVisibility(chain,local);
+        // A failed setter may have left the original default unchanged.
+        if (v && !local && v->Index==m_index &&
+            Equals(v->Type,L"Microsoft.UI.Xaml.Visibility") &&
+            Equals(v->Value,L"Visible") &&
+            chain.sources[v->PropertyChainIndex].Source==BaseValueSourceDefault)
+        { m_element=0; m_index=0; return S_OK; }
         // Never clear a value which no longer matches the override.
         if (!v || !local || v->Index!=m_index ||
             !Equals(v->Type,L"Microsoft.UI.Xaml.Visibility") ||
@@ -132,8 +148,18 @@ public:
             chain.sources[v->PropertyChainIndex].Source!=BaseValueSourceLocal)
             return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
         hr=service->ClearProperty(m_element,m_index);
-        if (SUCCEEDED(hr)) { m_element=0; m_index=0; }
-        return hr;
+        if (FAILED(hr)) return hr;
+        if (!Active()) return E_UNEXPECTED;
+        PropertyChain after;
+        hr=after.Read(service,m_element);
+        if (FAILED(hr)) return hr;
+        const auto* restored=FindVisibility(after,local);
+        if (!restored || local || restored->Index!=m_index ||
+            !Equals(restored->Value,L"Visible") ||
+            after.sources[restored->PropertyChainIndex].Source!=BaseValueSourceDefault)
+            return E_UNEXPECTED;
+        m_element=0; m_index=0;
+        return S_OK;
     }
     // Called only for a matching Remove notification, on the owning UI thread.
     void OnRemoved(InstanceHandle element)
