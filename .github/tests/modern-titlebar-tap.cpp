@@ -174,9 +174,9 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
 public:
     ~Tap() { if (stop) CloseHandle(stop); }
 
-    HRESULT STDMETHODCALLTYPE SetSite(IUnknown* value) override
+    HRESULT STDMETHODCALLTYPE SetSite(IUnknown* siteObject) override
     {
-        if (!value)
+        if (!siteObject)
         {
             if (owner==GetCurrentThreadId() && window && stop)
                 Fail("SITE_DETACHED",E_ABORT);
@@ -185,7 +185,7 @@ public:
         if (started) return E_UNEXPECTED;
         started=true;
         owner=GetCurrentThreadId();
-        site=value;
+        site=siteObject;
         HRESULT hr=site.As(&service);
         if (FAILED(hr)) { Log("SERVICE_QI_FAILED",hr); return hr; }
         transaction.reset(new(std::nothrow) VisibilityTransaction);
@@ -262,7 +262,10 @@ public:
     HRESULT STDMETHODCALLTYPE LockServer(BOOL) override { return S_OK; }
 };
 
-extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid,REFIID iid,void** out)
+// x64 export aliases avoid redeclaring SDK COM entry points with different linkage.
+#pragma comment(linker, "/EXPORT:DllGetClassObject=ProbeGetClassObject")
+#pragma comment(linker, "/EXPORT:DllCanUnloadNow=ProbeCanUnloadNow")
+extern "C" HRESULT WINAPI ProbeGetClassObject(REFCLSID clsid,REFIID iid,void** out)
 {
     if (!out) return E_POINTER;
     *out=nullptr;
@@ -270,4 +273,4 @@ extern "C" __declspec(dllexport) HRESULT WINAPI DllGetClassObject(REFCLSID clsid
     auto factory=Make<Factory>();
     return factory ? factory.CopyTo(iid,out) : E_OUTOFMEMORY;
 }
-extern "C" __declspec(dllexport) HRESULT WINAPI DllCanUnloadNow() { return S_FALSE; }
+extern "C" HRESULT WINAPI ProbeCanUnloadNow() { return S_FALSE; }
