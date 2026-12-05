@@ -41,19 +41,10 @@ if (![TitleBarMutation]::GetWindowThreadProcessId($hwnd,[ref]$explorerId)) { thr
 $process=Get-Process -Id $explorerId
 if ($process.ProcessName -ne 'explorer') { throw 'Unexpected target process' }
 $started=$process.StartTime
-$modules=@($process.Modules)
-$loaders=@($modules | Where-Object { $_.ModuleName -in @('Microsoft.Internal.FrameworkUdk.dll','FrameworkUdk.dll') })
-$runtimes=@($modules | Where-Object { $_.ModuleName -eq 'Microsoft.UI.Xaml.dll' })
-if ($loaders.Count -ne 1 -or $runtimes.Count -ne 1) { throw 'WinUI runtime modules are not uniquely identified' }
-$loader=$loaders[0].FileName
-$runtime=$runtimes[0].FileName
 $report=[ordered]@{
   TargetPid=$explorerId
   TargetHwnd=$hwnd.ToInt64()
-  Loader=$loader
-  Runtime=$runtime
-  LoaderVersion=$loaders[0].FileVersionInfo.FileVersion
-  RuntimeVersion=$runtimes[0].FileVersionInfo.FileVersion
+  Loader=$null; Runtime=$null; LoaderVersion=$null; RuntimeVersion=$null
   Before=$null; Hidden=$null; Restored=$null; AttachHResult=$null; Passed=$false
 }
 function Read-State {
@@ -88,6 +79,33 @@ function Read-Log {
   return ''
 }
 try {
+  # Inventory the actual provider process before choosing a diagnostic endpoint.
+  $rootElement=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+  $searchCondition=New-Object System.Windows.Automation.PropertyCondition -ArgumentList @([System.Windows.Automation.AutomationElement]::AutomationIdProperty,'FileExplorerSearchBox')
+  $searchElements=$rootElement.FindAll([System.Windows.Automation.TreeScope]::Descendants,$searchCondition)
+  $providerIds=@(foreach($element in $searchElements){$element.Current.ProcessId})
+  $report.ProviderPids=$providerIds
+  $modules=@($process.Modules)
+  $inventory=@(foreach($module in $modules){
+    [ordered]@{Name=$module.ModuleName;Path=$module.FileName}
+  })
+  $inventory | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 (Join-Path $EvidenceRoot 'modern-titlebar-modules.json')
+  if ($providerIds.Count -ne 1 -or $providerIds[0] -ne $explorerId) { throw 'Search box provider is not the selected Explorer process' }
+  $loaders=@($modules | Where-Object { $_.ModuleName -in @('Microsoft.Internal.FrameworkUdk.dll','FrameworkUdk.dll') })
+  $runtimes=@($modules | Where-Object { $_.ModuleName -eq 'Microsoft.UI.Xaml.dll' })
+  $report.LoaderCandidates=@($loaders | ForEach-Object {$_.FileName})
+  $report.RuntimeCandidates=@($runtimes | ForEach-Object {$_.FileName})
+  if ($loaders.Count -ne 1) { throw "Expected one WinUI diagnostics loader; found $($loaders.Count)" }
+  $loader=$loaders[0].FileName
+  $report.Loader=$loader
+  $report.LoaderVersion=$loaders[0].FileVersionInfo.FileVersion
+  # The third InitializeXamlDiagnosticsEx argument is a diagnostics DLL
+  # path, not the XAML runtime path. WinUI resolves its default with "".
+  $runtime=''
+  if ($runtimes.Count -eq 1) {
+    $report.Runtime=$runtimes[0].FileName
+    $report.RuntimeVersion=$runtimes[0].FileVersionInfo.FileVersion
+  }
   $report.Before=Read-State
   Check-OtherControls $report.Before
   if ($report.Before['FileExplorerSearchBox'].Count -ne 1 -or $report.Before['FileExplorerSearchBox'].Visible -ne 1) { throw 'Search box not uniquely visible before test' }
