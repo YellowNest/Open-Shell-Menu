@@ -30,6 +30,7 @@ $report = foreach ($root in $roots) {
  }
  $automation = @()
  $uiaError = $null
+ $truncated = $false
  try {
   $element = [System.Windows.Automation.AutomationElement]::FromHandle($root)
   $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
@@ -38,14 +39,17 @@ $report = foreach ($root in $roots) {
   while ($queue.Count -gt 0 -and $automation.Count -lt 2000) {
    $entry=$queue.Dequeue(); $e=$entry.Element; $c=$e.Current
    $automation += [pscustomobject]@{Depth=$entry.Depth; Class=$c.ClassName; AutomationId=$c.AutomationId; Type=$c.ControlType.ProgrammaticName; Framework=$c.FrameworkId; Patterns=@($e.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName}); NativeHandle=$c.NativeWindowHandle; Offscreen=$c.IsOffscreen; Rect=@($c.BoundingRectangle.X,$c.BoundingRectangle.Y,$c.BoundingRectangle.Width,$c.BoundingRectangle.Height)}
+   if ($entry.Depth -ge 20) { if ($null -ne $walker.GetFirstChild($e)) { $truncated=$true } }
    if ($entry.Depth -lt 20) {
     $child=$walker.GetFirstChild($e)
     while ($null -ne $child -and $queue.Count -lt 2000) { $queue.Enqueue(@{Element=$child;Depth=($entry.Depth+1)}); $child=$walker.GetNextSibling($child) }
+    if ($null -ne $child) { $truncated=$true }
    }
   }
+   if ($queue.Count -gt 0) { $truncated=$true }
  } catch { $uiaError=$_.Exception.Message }
- [pscustomobject]@{Root=$root.ToInt64(); Native=@($native); Automation=@($automation); AutomationError=$uiaError}
+ [pscustomobject]@{Root=$root.ToInt64(); Native=@($native); Automation=@($automation); AutomationError=$uiaError; Truncated=$truncated}
 }
 [pscustomobject]@{OS=[Environment]::OSVersion.Version.ToString(); Windows=@($report)} | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $OutputPath -Encoding UTF8
 Write-Output "Explorer title bar diagnostics: $OutputPath"
-if (@($report | Where-Object { $_.AutomationError -or !$_.Automation.Count }).Count) { throw 'Incomplete UI Automation capture; inspect diagnostic report.' }
+if (@($report | Where-Object { $_.AutomationError -or $_.Truncated -or !$_.Automation.Count }).Count) { throw 'Incomplete UI Automation capture; inspect diagnostic report.' }
