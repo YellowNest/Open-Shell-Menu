@@ -1,4 +1,4 @@
-name: Modern Explorer Title Bar Diagnostics (26H2)
+name: Modern Explorer Title Bar Experiment (26H2)
 
 permissions:
   contents: read
@@ -12,13 +12,39 @@ on:
       - '.github/workflows/modern-titlebar.yml'
 
 jobs:
+  build-prototype:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile isolated TAP with Windows SDK
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          mkdir prototype
+          cl /nologo /std:c++17 /EHsc /W4 /MT /LD .github\tests\modern-titlebar-tap.cpp /link /OUT:prototype\modern-titlebar-tap.dll ole32.lib oleaut32.lib user32.lib
+          if errorlevel 1 exit /b 1
+          dumpbin /exports prototype\modern-titlebar-tap.dll
+      - uses: actions/upload-artifact@v7
+        with:
+          name: modern-titlebar-prototype
+          path: prototype/modern-titlebar-tap.dll
+          if-no-files-found: error
+          retention-days: 7
   native-win11:
+    needs: build-prototype
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: actions/download-artifact@v5
+        with:
+          name: modern-titlebar-prototype
+          path: prototype
       - name: Prepare guest
         shell: bash
         run: |
@@ -29,9 +55,16 @@ jobs:
           cp .github/tests/issue2365-target-install.bat "$ROOT/oem/install.bat"
           cp .github/tests/issue2365-target-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
           cp .github/tests/modern-titlebar-probe.ps1 "$ROOT/oem/modern-titlebar-probe.ps1"
+          cp .github/tests/modern-titlebar-mutation.ps1 "$ROOT/oem/modern-titlebar-mutation.ps1"
+          cp prototype/modern-titlebar-tap.dll "$ROOT/oem/modern-titlebar-tap.dll"
+          sha256sum "$ROOT/oem/modern-titlebar-tap.dll"
           cp .github/tests/modern-titlebar-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
           export GUEST_SCRIPT="$ROOT/oem/issue2365-target-upgrade.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          for script in modern-titlebar-probe.ps1 modern-titlebar-mutation.ps1; do
+            export GUEST_SCRIPT="$ROOT/oem/$script"
+            pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          done
           export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
       - name: Download verified 26H2 media and servicing packages
@@ -145,13 +178,18 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          assert r.get('Terminal') is True and r.get('Stage')=='PROBE_COMPLETE',r
+          assert r.get('Terminal') is True and r.get('Stage')=='MUTATION_COMPLETE',r
           assert r['OS']['Build']>=26300 and (r['OS']['Build']>26300 or r['OS']['UBR']>=10075),r
           from pathlib import Path
           p=Path(sys.argv[1]).with_name('explorer-titlebar.json')
           d=json.loads(p.read_text(encoding='utf-8-sig'))
-          assert d['Windows'] and all(w['Native'] and w['Automation'] and not w['AutomationError'] for w in d['Windows']),d
-          print('TITLEBAR_BASELINE_CAPTURE_COMPLETE',len(d['Windows']))
+          assert d['Windows'] and all(w['Native'] and w['Automation'] and not w['AutomationError'] and not w.get('Truncated',True) for w in d['Windows']),d
+          m=json.loads(p.with_name('modern-titlebar-mutation.json').read_text(encoding='utf-8-sig'))
+          assert m.get('Passed') is True,m
+          assert m['Before']['FileExplorerSearchBox']['Visible']==1,m
+          assert m['Hidden']['FileExplorerSearchBox']['Visible']==0,m
+          assert m['Restored']['FileExplorerSearchBox']['Visible']==1,m
+          print('TITLEBAR_VISIBILITY_ROUNDTRIP_COMPLETE',m['TargetPid'],m['TargetHwnd'])
           PY
       - name: Collect evidence
         if: always()
