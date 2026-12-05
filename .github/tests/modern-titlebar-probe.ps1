@@ -37,7 +37,7 @@ $report = foreach ($root in $roots) {
   $queue.Enqueue(@{Element=$element;Depth=0})
   while ($queue.Count -gt 0 -and $automation.Count -lt 2000) {
    $entry=$queue.Dequeue(); $e=$entry.Element; $c=$e.Current
-   $automation += [pscustomobject]@{Depth=$entry.Depth; Class=$c.ClassName; AutomationId=$c.AutomationId; Type=$c.ControlType.ProgrammaticName; Framework=$c.FrameworkId; NativeHandle=$c.NativeWindowHandle; Offscreen=$c.IsOffscreen; Rect=@($c.BoundingRectangle.X,$c.BoundingRectangle.Y,$c.BoundingRectangle.Width,$c.BoundingRectangle.Height)}
+   $automation += [pscustomobject]@{Depth=$entry.Depth; Class=$c.ClassName; AutomationId=$c.AutomationId; Type=$c.ControlType.ProgrammaticName; Framework=$c.FrameworkId; Patterns=@($e.GetSupportedPatterns() | ForEach-Object {$_.ProgrammaticName}); NativeHandle=$c.NativeWindowHandle; Offscreen=$c.IsOffscreen; Rect=@($c.BoundingRectangle.X,$c.BoundingRectangle.Y,$c.BoundingRectangle.Width,$c.BoundingRectangle.Height)}
    if ($entry.Depth -lt 20) {
     $child=$walker.GetFirstChild($e)
     while ($null -ne $child -and $queue.Count -lt 2000) { $queue.Enqueue(@{Element=$child;Depth=($entry.Depth+1)}); $child=$walker.GetNextSibling($child) }
