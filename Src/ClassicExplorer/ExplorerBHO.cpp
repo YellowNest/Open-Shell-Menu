@@ -1515,6 +1515,23 @@ void CExplorerBHO::ClearComboItems( void )
 	}
 }
 
+static BOOL CALLBACK FindExplorerRebar( HWND hwnd, LPARAM lParam )
+{
+	wchar_t name[128];
+	if (GetClassName(hwnd,name,_countof(name)) && _wcsicmp(name,REBARCLASSNAME)==0)
+	{
+		// A toolbar in another tab may already have created its own rebar.
+		HWND parent=GetParent(hwnd);
+		if (!GetClassName(parent,name,_countof(name)) ||
+			_wcsicmp(name,CBandWindow::GetWndClassInfo().m_wc.lpszClassName)!=0)
+		{
+			*(bool*)lParam=true;
+			return FALSE;
+		}
+	}
+	return TRUE;
+}
+
 // Reserve one toolbar row only after the tab host is laid out.
 void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 {
@@ -1541,7 +1558,9 @@ void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 	}
 	if (!host || GetAncestor(host,GA_ROOT)!=m_TopWindow || GetWindowThreadProcessId(host,NULL)!=GetCurrentThreadId())
 		return;
-	if (FindChildWindow(m_TopWindow,REBARCLASSNAME))
+	bool hasRebar=false;
+	EnumChildWindows(m_TopWindow,FindExplorerRebar,(LPARAM)&hasRebar);
+	if (hasRebar)
 		return;
 
 	m_bProbedAlternateBand=true;
@@ -1589,7 +1608,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		m_AlternateOriginal=rc;
 		m_AlternateReserved=reserved;
 		::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-		::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+		m_AlternateBand->LayoutToolbar(rc.right,height);
 		// Queue a repaint only after repairing the native content rectangle.
 		RedrawWindow(view,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
 		return true;
@@ -1612,6 +1631,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		return false;
 	}
 	int height=item.bottom;
+	band->CreateToolbarRebar(rc.right,height);
 	RECT reserved=rc;
 	reserved.top+=height;
 	if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE))
@@ -1629,7 +1649,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 	if (GetWindowThreadProcessId(view,NULL)==GetCurrentThreadId())
 		SetWindowSubclass(view,AlternateViewProc,(UINT_PTR)this,0);
 	::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-	::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+	band->LayoutToolbar(rc.right,height);
 	band->UpdateToolbar();
 	return true;
 }

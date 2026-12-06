@@ -209,12 +209,22 @@ void CBandWindow::ParseToolbar( void )
 
 LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
 {
+	CBandWindow *pThis=(CBandWindow*)uIdSubclass;
+	if (uMsg==WM_KEYDOWN && wParam==VK_F4 && pThis->m_ToolbarRebar)
+	{
+		REBARBANDINFO info={sizeof(info),RBBIM_CHEVRONLOCATION};
+		if (pThis->m_ToolbarRebar.SendMessage(RB_GETBANDINFO,0,(LPARAM)&info) &&
+			!IsRectEmpty(&info.rcChevronLocation))
+		{
+			pThis->m_ToolbarRebar.SendMessage(RB_PUSHCHEVRON,0,0);
+			return 0;
+		}
+	}
 	if (uMsg==WM_SETTINGCHANGE)
 	{
 		// HACK: Looks like WM_SETTINGCHANGE breaks the toolbar if it contains a split dropdown button (most likely something to do with metrics or themes)
 		// So we delete all buttons and post a message recreate them
 		int count=(int)SendMessage(hWnd,TB_BUTTONCOUNT,0,0);
-		CBandWindow *pThis=(CBandWindow*)uIdSubclass;
 		if (count>0)
 		{
 			for (int i=count-1;i>=0;i--)
@@ -244,7 +254,6 @@ LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM 
 	}
 	if (uMsg==WM_PAINT)
 	{
-		CBandWindow *pThis=(CBandWindow*)uIdSubclass;
 		if (!pThis->m_pBrowserBag && pThis->HasPanes())
 			pThis->UpdateBag();
 	}
@@ -546,6 +555,57 @@ LRESULT CBandWindow::OnCreate( UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
 		m_Toolbar.SendMessage(TB_ADDBUTTONS,(WPARAM)m_Buttons.size(),(LPARAM)&m_Buttons[0]);
 	SendMessage(WM_CLEAR);
 	return 0;
+}
+
+void CBandWindow::CreateToolbarRebar( int width, int height )
+{
+	if (!GetSettingBool(L"ResizeableToolbar"))
+		return;
+
+	SIZE ideal={};
+	if (!m_Toolbar.SendMessage(TB_GETMAXSIZE,0,(LPARAM)&ideal) || ideal.cx<=0)
+		return;
+
+	INITCOMMONCONTROLSEX init={sizeof(init),ICC_COOL_CLASSES};
+	if (!InitCommonControlsEx(&init))
+		return;
+	m_ToolbarRebar=::CreateWindow(REBARCLASSNAME,NULL,
+		WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS|CCS_NODIVIDER|CCS_NOPARENTALIGN|CCS_NORESIZE,
+		0,0,width,height,m_hWnd,NULL,g_Instance,NULL);
+	if (!m_ToolbarRebar)
+		return;
+	if (!m_Toolbar.SetParent(m_ToolbarRebar))
+	{
+		m_ToolbarRebar.DestroyWindow();
+		m_ToolbarRebar=NULL;
+		return;
+	}
+
+	REBARBANDINFO info={sizeof(info),RBBIM_STYLE|RBBIM_CHILD|RBBIM_CHILDSIZE|RBBIM_SIZE|RBBIM_IDEALSIZE};
+	info.fStyle=RBBS_NOGRIPPER|RBBS_USECHEVRON;
+	info.hwndChild=m_Toolbar;
+	info.cyMinChild=height;
+	info.cx=ideal.cx;
+	info.cxIdeal=ideal.cx;
+	if (!m_ToolbarRebar.SendMessage(RB_INSERTBAND,(WPARAM)-1,(LPARAM)&info))
+	{
+		m_Toolbar.SetParent(m_hWnd);
+		m_ToolbarRebar.DestroyWindow();
+		m_ToolbarRebar=NULL;
+		return;
+	}
+	m_Toolbar.ModifyStyle(0,WS_TABSTOP);
+}
+
+void CBandWindow::LayoutToolbar( int width, int height )
+{
+	if (m_ToolbarRebar)
+	{
+		m_Toolbar.ShowWindow(SW_SHOWNA);
+		m_ToolbarRebar.SetWindowPos(HWND_TOP,0,0,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+	}
+	else
+		m_Toolbar.SetWindowPos(HWND_TOP,0,0,width,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 }
 
 LRESULT CBandWindow::OnDestroy( UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled )
@@ -1205,7 +1265,16 @@ void CBandWindow::ViewByProperty( IFolderView2 *pView, const wchar_t *pProperty,
 LRESULT CBandWindow::OnUpdateButtons( UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bHandled )
 {
 	if (!m_Buttons.empty() && m_Toolbar.SendMessage(TB_BUTTONCOUNT)==0)
+	{
 		m_Toolbar.SendMessage(TB_ADDBUTTONS,(WPARAM)m_Buttons.size(),(LPARAM)&m_Buttons[0]);
+		SIZE ideal={};
+		if (m_ToolbarRebar && m_Toolbar.SendMessage(TB_GETMAXSIZE,0,(LPARAM)&ideal) && ideal.cx>0)
+		{
+			REBARBANDINFO info={sizeof(info),RBBIM_IDEALSIZE};
+			info.cxIdeal=ideal.cx;
+			m_ToolbarRebar.SendMessage(RB_SETBANDINFO,0,(LPARAM)&info);
+		}
+	}
 	return 0;
 }
 
@@ -1753,7 +1822,8 @@ LRESULT CBandWindow::OnChevron( int idCtrl, LPNMHDR pnmh, BOOL& bHandled )
 		for (std::vector<StdToolbarItem>::const_iterator it=m_Items.begin();it->id!=ID_LAST;++it,idx++)
 		{
 			RECT rc;
-			m_Toolbar.SendMessage(TB_GETITEMRECT,idx,(LPARAM)&rc);
+			if (!m_Toolbar.SendMessage(TB_GETITEMRECT,idx,(LPARAM)&rc))
+				return 0;
 			if (rc.right>clientRect.right)
 				break;
 		}

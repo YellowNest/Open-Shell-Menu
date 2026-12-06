@@ -89,6 +89,8 @@ public:
 	CBandWindow( void ) { m_ImgEnabled=m_ImgDisabled=NULL; m_MenuIconSize=0; }
 
 	HWND GetToolbar( void ) { return m_Toolbar.m_hWnd; }
+	void CreateToolbarRebar( int width, int height );
+	void LayoutToolbar( int width, int height );
 	void SetBrowsers( IShellBrowser *pBrowser, IWebBrowser2 *pWebBrowser );
 	void Clear( void );
 	void UpdateToolbar( void );
@@ -118,6 +120,7 @@ protected:
 
 private:
 	CWindow m_Toolbar;
+	CWindow m_ToolbarRebar;
 	CWindow m_TreeParent;
 	CComPtr<IShellBrowser> m_pBrowser;
 	CComPtr<IWebBrowser2> m_pWebBrowser;
