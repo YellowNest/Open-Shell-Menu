@@ -89,8 +89,9 @@ public:
 	CBandWindow( void ) { m_ImgEnabled=m_ImgDisabled=NULL; m_MenuIconSize=0; }
 
 	HWND GetToolbar( void ) { return m_Toolbar.m_hWnd; }
-	void CreateToolbarRebar( int width, int height );
+	bool CreateToolbarRebar( int width, int height );
 	void LayoutToolbar( int width, int height );
+	static bool HandleOverflowKey( bool repeat );
 	void SetBrowsers( IShellBrowser *pBrowser, IWebBrowser2 *pWebBrowser );
 	void Clear( void );
 	void UpdateToolbar( void );
