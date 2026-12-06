@@ -440,7 +440,7 @@ jobs:
           assert all(s['HitMismatch']==0 for s in samples), 'Fully visible button hit ownership mismatch'
           print('CUSTOM_WIDTH_CLIPPING_OBSERVED',width.get('ClippedObserved'))
           assert samples[-1]['FullyVisible']==12, 'Widening did not restore all toolbar buttons'
-          for sample,activation in zip(samples[1:3],('Mouse','F4')):
+          for sample,activation in zip(samples[1:3],('Mouse','Ctrl+Shift+F4')):
             assert sample['Clipped']>0,('OVERFLOW_NOT_EXERCISED',sample)
             result=sample.get('Overflow')
             assert result and result['Input']==activation and result['Actual']==result['Expected'],result

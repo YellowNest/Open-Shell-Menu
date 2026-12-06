@@ -782,25 +782,23 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
                 $expected=$targets[$firstHidden.Index]
                 $expectedLabel='Tool command '+($firstHidden.Index+1)
                 $attemptRecord=[ordered]@{
-                    Input=if($keyboard){'F4'}else{'Mouse'}
+                    Input=if($keyboard){'Ctrl+Shift+F4'}else{'Mouse'}
                     Width=$targetWidth;Expected=$expected;ExpectedLabel=$expectedLabel;Actual=$null;MenuNames=@()
                 }
                 $record.Attempts+=@($attemptRecord)
                 if($keyboard){
                     $attemptRecord.FocusBefore=[BandProbe]::GetFocusedWindow($toolbar).ToInt64()
-                    $attemptRecord.FocusMethod='UIA'
-                    try{
-                        [System.Windows.Automation.AutomationElement]::FromHandle($toolbar).SetFocus()
-                    }catch{$attemptRecord.AutomationFocusError=$_.Exception.Message}
-                    if([BandProbe]::GetFocusedWindow($toolbar) -ne $toolbar){
-                        $attemptRecord.FocusMethod='ThreadInput'
-                        [BandProbe]::FocusControl($toolbar)
-                    }
-                    $attemptRecord.FocusAfter=[BandProbe]::GetFocusedWindow($toolbar).ToInt64()
                     $attemptRecord.Foreground=[BandProbe]::GetForegroundWindow().ToInt64()
-                    Require ($attemptRecord.FocusAfter -eq $toolbar.ToInt64() -and $attemptRecord.Foreground -eq $top.ToInt64()) 'The toolbar did not retain focus before the F4 input'
-                    [BandProbe]::keybd_event(0x73,0,0,[UIntPtr]::Zero)
-                    [BandProbe]::keybd_event(0x73,0,2,[UIntPtr]::Zero)
+                    Require ($attemptRecord.FocusBefore -ne 0 -and $attemptRecord.FocusBefore -ne $toolbar.ToInt64() -and $attemptRecord.Foreground -eq $top.ToInt64()) 'Expected foreground Explorer with focus outside the toolbar'
+                    [BandProbe]::keybd_event(0x11,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::keybd_event(0x10,0,0,[UIntPtr]::Zero)
+                    try{
+                        [BandProbe]::keybd_event(0x73,0,0,[UIntPtr]::Zero)
+                        [BandProbe]::keybd_event(0x73,0,2,[UIntPtr]::Zero)
+                    }finally{
+                        [BandProbe]::keybd_event(0x10,0,2,[UIntPtr]::Zero)
+                        [BandProbe]::keybd_event(0x11,0,2,[UIntPtr]::Zero)
+                    }
                 }else{
                     Require ([BandProbe]::Hit($chevronX,$chevronY) -eq $rebar) 'Chevron click does not reach the rebar'
                     Require ([BandProbe]::SetCursorPos($chevronX,$chevronY)) 'Cannot move cursor to chevron'
@@ -965,20 +963,11 @@ public static class BandProbe {
         public Rect CaretRect;
     }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
-    [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
     public static IntPtr GetFocusedWindow(IntPtr hwnd) {
         uint pid;
         uint thread=GetWindowThreadProcessId(hwnd,out pid);
         var info=new GuiThreadInfo {Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
         return GetGUIThreadInfo(thread,ref info) ? info.Focus : IntPtr.Zero;
-    }
-    public static void FocusControl(IntPtr hwnd) {
-        uint pid;
-        uint target=GetWindowThreadProcessId(hwnd,out pid);
-        uint current=GetCurrentThreadId();
-        if(!AttachThreadInput(current,target,true)) return;
-        try {SetFocus(hwnd);}
-        finally {AttachThreadInput(current,target,false);}
     }
     public static IntPtr FindPopupMenu(IntPtr hwnd) {
         uint pid;
