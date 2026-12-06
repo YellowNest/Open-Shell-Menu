@@ -110,6 +110,11 @@ public:
                 trace("CHAIN_TYPE_MATCH",Equals(v->Type,L"Microsoft.UI.Xaml.Visibility")?S_OK:S_FALSE);
                 trace("CHAIN_VALUE_TYPE_MATCH",Equals(v->ValueType,L"Microsoft.UI.Xaml.Visibility")?S_OK:S_FALSE);
                 trace("CHAIN_VISIBLE_MATCH",Equals(v->Value,L"Visible")?S_OK:S_FALSE);
+                // Encode the bounded enum representation without guessing its format.
+                const UINT length=v->Value?SysStringLen(v->Value):0;
+                trace("CHAIN_VALUE_LENGTH",static_cast<HRESULT>(length));
+                for (UINT i=0;i<length && i<64;++i)
+                    trace("CHAIN_VALUE_UTF16",static_cast<HRESULT>(v->Value[i]));
             }
         }
         const char* rejection=nullptr;
