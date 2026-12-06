@@ -209,17 +209,7 @@ void CBandWindow::ParseToolbar( void )
 
 LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
 {
-	CBandWindow *pThis=(CBandWindow*)uIdSubclass;
-	if (uMsg==WM_KEYDOWN && wParam==VK_F4 && pThis->m_ToolbarRebar)
-	{
-		REBARBANDINFO info={sizeof(info),RBBIM_CHEVRONLOCATION};
-		if (pThis->m_ToolbarRebar.SendMessage(RB_GETBANDINFO,0,(LPARAM)&info) &&
-			!IsRectEmpty(&info.rcChevronLocation))
-		{
-			pThis->m_ToolbarRebar.SendMessage(RB_PUSHCHEVRON,0,0);
-			return 0;
-		}
-	}
+	CBandWindow *pThis=(CBandWindow*)dwRefData;
 	if (uMsg==WM_SETTINGCHANGE)
 	{
 		// HACK: Looks like WM_SETTINGCHANGE breaks the toolbar if it contains a split dropdown button (most likely something to do with metrics or themes)
@@ -234,12 +224,12 @@ LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM 
 				pThis->m_Buttons[i].fsState=button.fsState;
 				SendMessage(hWnd,TB_DELETEBUTTON,i,0);
 			}
-			::PostMessage((HWND)dwRefData,CBandWindow::BWM_UPDATEBUTTONS,0,0);
+			pThis->PostMessage(CBandWindow::BWM_UPDATEBUTTONS,0,0);
 		}
 
 		// Also refresh the buttons when the folder settings change
 		if (pThis->HasFolderSettings())
-			::PostMessage((HWND)dwRefData,CBandWindow::BWM_UPDATETOOLBAR,0,0);
+			pThis->PostMessage(CBandWindow::BWM_UPDATETOOLBAR,0,0);
 
 		if (IsColorSchemeChangeMessage(lParam))
 		{
@@ -247,7 +237,7 @@ LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM 
 			if (tooltips)
 				SetWindowTheme(tooltips,ShouldAppsUseDarkMode()?L"DarkMode_Explorer":NULL,NULL);
 
-			HWND rebar=::GetParent((HWND)dwRefData);
+			HWND rebar=::GetParent(pThis->m_hWnd);
 			if (rebar)
 				::RedrawWindow(rebar,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_FRAME|RDW_ALLCHILDREN);
 		}
@@ -258,6 +248,26 @@ LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM 
 			pThis->UpdateBag();
 	}
 	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
+}
+
+bool CBandWindow::HandleOverflowKey( bool repeat )
+{
+	HWND focus=::GetFocus();
+	DWORD_PTR data;
+	if (!focus || !GetWindowSubclass(focus,ToolbarSubclassProc,0,&data))
+		return false;
+	CBandWindow *band=(CBandWindow*)data;
+	if (!band->m_ToolbarRebar)
+		return false;
+
+	REBARBANDINFO info={sizeof(info),RBBIM_IDEALSIZE};
+	RECT client;
+	if (!band->m_ToolbarRebar.SendMessage(RB_GETBANDINFO,0,(LPARAM)&info) ||
+		!band->m_ToolbarRebar.GetClientRect(&client) || (int)info.cxIdeal<=client.right)
+		return false;
+
+	// Open the menu after returning from the keyboard hook.
+	return repeat || band->m_ToolbarRebar.PostMessage(RB_PUSHCHEVRON,0,0);
 }
 
 // Custom-draw the Classic Explorer toolbar on Windows 10+ so it follows the
@@ -421,7 +431,7 @@ LRESULT CBandWindow::OnCreate( UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
 	m_Toolbar.SendMessage(TB_SETEXTENDEDSTYLE,0,TBSTYLE_EX_MIXEDBUTTONS|TBSTYLE_EX_DRAWDDARROWS|TBSTYLE_EX_HIDECLIPPEDBUTTONS);
 	m_Toolbar.SendMessage(TB_BUTTONSTRUCTSIZE,sizeof(TBBUTTON));
 	m_Toolbar.SendMessage(TB_SETMAXTEXTROWS,1);
-	SetWindowSubclass(m_Toolbar,ToolbarSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_hWnd);
+	SetWindowSubclass(m_Toolbar,ToolbarSubclassProc,0,(DWORD_PTR)this);
 
 	if (GetWinVersion()>=WIN_VER_WIN10)
 	{
@@ -557,28 +567,28 @@ LRESULT CBandWindow::OnCreate( UINT uMsg, WPARAM wParam, LPARAM lParam, BOOL& bH
 	return 0;
 }
 
-void CBandWindow::CreateToolbarRebar( int width, int height )
+bool CBandWindow::CreateToolbarRebar( int width, int height )
 {
 	if (!GetSettingBool(L"ResizeableToolbar"))
-		return;
+		return false;
 
 	SIZE ideal={};
 	if (!m_Toolbar.SendMessage(TB_GETMAXSIZE,0,(LPARAM)&ideal) || ideal.cx<=0)
-		return;
+		return false;
 
 	INITCOMMONCONTROLSEX init={sizeof(init),ICC_COOL_CLASSES};
 	if (!InitCommonControlsEx(&init))
-		return;
+		return false;
 	m_ToolbarRebar=::CreateWindow(REBARCLASSNAME,NULL,
 		WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS|CCS_NODIVIDER|CCS_NOPARENTALIGN|CCS_NORESIZE,
 		0,0,width,height,m_hWnd,NULL,g_Instance,NULL);
 	if (!m_ToolbarRebar)
-		return;
+		return false;
 	if (!m_Toolbar.SetParent(m_ToolbarRebar))
 	{
 		m_ToolbarRebar.DestroyWindow();
 		m_ToolbarRebar=NULL;
-		return;
+		return false;
 	}
 
 	REBARBANDINFO info={sizeof(info),RBBIM_STYLE|RBBIM_CHILD|RBBIM_CHILDSIZE|RBBIM_SIZE|RBBIM_IDEALSIZE};
@@ -592,9 +602,10 @@ void CBandWindow::CreateToolbarRebar( int width, int height )
 		m_Toolbar.SetParent(m_hWnd);
 		m_ToolbarRebar.DestroyWindow();
 		m_ToolbarRebar=NULL;
-		return;
+		return false;
 	}
 	m_Toolbar.ModifyStyle(0,WS_TABSTOP);
+	return true;
 }
 
 void CBandWindow::LayoutToolbar( int width, int height )

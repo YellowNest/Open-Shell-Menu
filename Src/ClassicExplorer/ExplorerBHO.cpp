@@ -266,10 +266,15 @@ LRESULT CALLBACK CExplorerBHO::HookExplorer( int nCode, WPARAM wParam, LPARAM lP
 
 LRESULT CALLBACK CExplorerBHO::HookKeyboard( int nCode, WPARAM wParam, LPARAM lParam )
 {
-	// wait for the tree control to be created and subclass it
 	if (nCode==HC_ACTION)
 	{
+		// Check before Explorer can translate F4 to its address bar command.
+		if (wParam==VK_F4 && !(lParam&0x80000000) && GetKeyState(VK_MENU)>=0 &&
+			GetKeyState(VK_CONTROL)>=0 && GetKeyState(VK_SHIFT)>=0 && CBandWindow::HandleOverflowKey((lParam&0x40000000)!=0))
+			return 1;
 		TlsData *pTlsData=GetTlsData();
+		if (!pTlsData->bho)
+			return CallNextHookEx(NULL,nCode,wParam,lParam);
 		if (wParam==pTlsData->bho->m_AltD && (lParam&0x20000000))
 		{
 			if (lParam&0x80000000)
@@ -1631,7 +1636,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		return false;
 	}
 	int height=item.bottom;
-	band->CreateToolbarRebar(rc.right,height);
+	bool hasToolbarRebar=band->CreateToolbarRebar(rc.right,height);
 	RECT reserved=rc;
 	reserved.top+=height;
 	if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE))
@@ -1642,6 +1647,8 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		return false;
 	}
 	m_AlternateBand=band;
+	if (hasToolbarRebar && !m_HookKbd)
+		m_HookKbd=SetWindowsHookEx(WH_KEYBOARD,HookKeyboard,NULL,GetCurrentThreadId());
 	m_AlternateView=view;
 	m_AlternateOriginal=rc;
 	m_AlternateReserved=reserved;
