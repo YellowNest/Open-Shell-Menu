@@ -86,24 +86,51 @@ public:
     bool Active() const { return m_element!=0; }
     InstanceHandle Element() const { return m_element; }
 
-    HRESULT Hide(IVisualTreeService* service,const VisualElement& element)
+    HRESULT Hide(IVisualTreeService* service,const VisualElement& element,
+        void (*trace)(const char*,HRESULT)=nullptr)
     {
         if (GetCurrentThreadId()!=m_thread) return RPC_E_WRONG_THREAD;
         if (!service || !IsSearchBox(element) || Active()) return E_INVALIDARG;
         PropertyChain chain;
         HRESULT hr=chain.Read(service,element.Handle);
+        if (trace) trace("READ_VISIBILITY_CHAIN",hr);
         if (FAILED(hr)) return hr;
         bool local=false;
         const auto* v=FindVisibility(chain,local);
-        if (!v || local || !Equals(v->Type,L"Microsoft.UI.Xaml.Visibility") ||
-            !Equals(v->Value,L"Visible") ||
-            chain.sources[v->PropertyChainIndex].Source!=BaseValueSourceDefault)
-            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        if (trace)
+        {
+            trace("CHAIN_VALUE_COUNT",static_cast<HRESULT>(chain.valueCount));
+            trace("CHAIN_SOURCE_COUNT",static_cast<HRESULT>(chain.sourceCount));
+            trace("CHAIN_HAS_LOCAL",local?S_FALSE:S_OK);
+            if (v)
+            {
+                trace("CHAIN_PROPERTY_INDEX",static_cast<HRESULT>(v->Index));
+                trace("CHAIN_EFFECTIVE_SOURCE",static_cast<HRESULT>(
+                    chain.sources[v->PropertyChainIndex].Source));
+                trace("CHAIN_TYPE_MATCH",Equals(v->Type,L"Microsoft.UI.Xaml.Visibility")?S_OK:S_FALSE);
+                trace("CHAIN_VALUE_TYPE_MATCH",Equals(v->ValueType,L"Microsoft.UI.Xaml.Visibility")?S_OK:S_FALSE);
+                trace("CHAIN_VISIBLE_MATCH",Equals(v->Value,L"Visible")?S_OK:S_FALSE);
+            }
+        }
+        const char* rejection=nullptr;
+        if (!v) rejection="REJECT_EFFECTIVE_VISIBILITY";
+        else if (local) rejection="REJECT_LOCAL_VALUE";
+        else if (!Equals(v->Type,L"Microsoft.UI.Xaml.Visibility")) rejection="REJECT_PROPERTY_TYPE";
+        else if (!Equals(v->Value,L"Visible")) rejection="REJECT_PROPERTY_VALUE";
+        else if (chain.sources[v->PropertyChainIndex].Source!=BaseValueSourceDefault)
+            rejection="REJECT_PROPERTY_SOURCE";
+        if (rejection)
+        {
+            hr=HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+            if (trace) trace(rejection,hr);
+            return hr;
+        }
 
         BSTR type=SysAllocString(v->Type), value=SysAllocString(L"Collapsed");
         if (!type || !value) { SysFreeString(type); SysFreeString(value); return E_OUTOFMEMORY; }
         InstanceHandle collapsed=0;
         hr=service->CreateInstance(type,value,&collapsed);
+        if (trace) trace("CREATE_COLLAPSED_INSTANCE",hr);
         SysFreeString(type); SysFreeString(value);
         if (FAILED(hr)) return hr;
         if (!collapsed) return E_UNEXPECTED;
@@ -111,10 +138,12 @@ public:
         // observes a change; the session must verify and roll back on failure.
         m_element=element.Handle; m_index=v->Index;
         hr=service->SetProperty(m_element,collapsed,m_index);
+        if (trace) trace("SET_VISIBILITY_PROPERTY",hr);
         if (FAILED(hr)) return hr; // caller must still inspect/restore
         if (!Active()) return E_UNEXPECTED; // removed during the call
         PropertyChain after;
         hr=after.Read(service,m_element);
+        if (trace) trace("READ_AFTER_SET",hr);
         if (FAILED(hr)) return hr;
         const auto* changed=FindVisibility(after,local);
         if (!changed || !local || changed->Index!=m_index ||

@@ -134,7 +134,7 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
             element.Type=SysAllocString(L"Microsoft.UI.Xaml.Controls.AutoSuggestBox");
             HRESULT hr=E_OUTOFMEMORY;
             if (element.Name && element.Type)
-                hr=transaction->Hide(service.Get(),element);
+                hr=transaction->Hide(service.Get(),element,Log);
             SysFreeString(element.Name); SysFreeString(element.Type);
             if (FAILED(hr) || !transaction->Active() || removed)
             { Fail("HIDE_FAILED",FAILED(hr)?hr:E_UNEXPECTED); return; }
