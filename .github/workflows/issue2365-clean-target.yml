@@ -13,6 +13,49 @@ on:
       - '.github/tests/**'
 
 jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-overflow-test" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - name: Record installer and product source
+        shell: pwsh
+        run: |
+          $path = 'Src/Setup/Final'
+          $installers = @(Get-ChildItem "$path/OpenShellSetup*.exe")
+          if ($installers.Count -ne 1) { throw 'Expected exactly one installer' }
+          (Get-FileHash $installers[0].FullName).Hash.ToLowerInvariant() | Set-Content "$path/installer.sha256"
+          (git rev-parse HEAD:Src) | Set-Content "$path/source.tree"
+          (git rev-parse HEAD) | Set-Content "$path/source.sha"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: classic-explorer-overflow-setup
+          path: |
+            Src/Setup/Final/OpenShellSetup*.exe
+            Src/Setup/Final/installer.sha256
+            Src/Setup/Final/source.tree
+            Src/Setup/Final/source.sha
+          if-no-files-found: error
+          retention-days: 7
+
   preflight:
     runs-on: windows-2022
     timeout-minutes: 10
@@ -22,7 +65,7 @@ jobs:
         shell: powershell
         run: .github/tests/issue2365-flicker-preflight.ps1
   native-win11:
-    needs: preflight
+    needs: [build, preflight]
     strategy:
       fail-fast: false
       matrix:
@@ -56,19 +99,15 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: classic-explorer-overflow-setup
-          repository: YellowNest/Open-Shell-Menu
-          run-id: 47704811996
-          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
       - name: Confirm exact tested build and installer identity
         shell: bash
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
-          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = 37ef1dfc5fe5c49ea854925a251c4181863abbc1
-          test "$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")" = 0b2df40eafa78318501c4f1c6fca944cc2203125cbc2672303bf20e4d5d8e08a
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$GITHUB_SHA"
           test "$(tr -d '\r\n' < "$ROOT/shared/source.tree")" = "$(git rev-parse HEAD:Src)"
-          echo "CANDIDATE_BUILD_SHA=$(tr -d '\r\n' < "$ROOT/shared/source.sha")"
+          echo "CANDIDATE_BUILD_SHA=$GITHUB_SHA"
           echo "CANDIDATE_SRC_TREE=$(git rev-parse HEAD:Src)"
       - name: Download verified 26H2 media and servicing packages
         if: matrix.version == '26H2'
@@ -385,7 +424,7 @@ jobs:
             print('CUSTOM_WIDTH_SAMPLE',sample)
           print('OVERFLOW_ATTEMPTS',width.get('Attempts'))
           assert width.get('Completed') and len(samples)==4,('CUSTOM_WIDTH_HARNESS_OR_LAYOUT_FAILURE',width.get('Error'),width.get('FailureLine'))
-          assert [s['RequestedWidth'] for s in samples]==[960,640,420,1220]
+          assert [s['RequestedWidth'] for s in samples]==[960,640,420,1260]
           for sample in samples:
             buttons=sample['Buttons']
             assert [b['Index'] for b in buttons]==list(range(12)),sample

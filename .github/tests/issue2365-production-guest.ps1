@@ -720,8 +720,8 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
         $outDir=$null
         foreach($root in $roots){if(Test-Path $root){$outDir=$root;break}}
         Require ($null -ne $outDir) 'Evidence share unavailable'
-        foreach($targetWidth in @(960,640,420,1220)){
-            Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,0,0,$targetWidth,$origHeight,0x0016)) 'Window width request failed'
+        foreach($targetWidth in @(960,640,420,1260)){
+            Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,10,30,$targetWidth,$origHeight,0x0014)) 'Window width request failed'
             Start-Sleep -Milliseconds 750
             $check=CheckActiveTab $window $keys $top ('CUSTOM_WIDTH_'+$targetWidth) $folder
             Require $check.Passed 'Custom toolbar no longer owns its reserved row'
@@ -778,16 +778,6 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
                 $chevronX=[int][Math]::Floor(($visible.Right+$rebarClient.Right)/2)
                 $chevronY=[int][Math]::Floor(($rebarClient.Top+$rebarClient.Bottom)/2)
                 $keyboard=$targetWidth -eq 420
-                if($keyboard){
-                    Require ([BandProbe]::FocusControl($toolbar)) 'Cannot focus the toolbar for an F4 test'
-                    [BandProbe]::keybd_event(0x73,0,0,[UIntPtr]::Zero)
-                    [BandProbe]::keybd_event(0x73,0,2,[UIntPtr]::Zero)
-                }else{
-                    Require ([BandProbe]::Hit($chevronX,$chevronY) -eq $rebar) 'Chevron click does not reach the rebar'
-                    Require ([BandProbe]::SetCursorPos($chevronX,$chevronY)) 'Cannot move cursor to chevron'
-                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-                }
                 $firstHidden=$sample.Buttons|Where-Object {-not $_.Fits}|Select-Object -First 1
                 $expected=$targets[$firstHidden.Index]
                 $expectedLabel='Tool command '+($firstHidden.Index+1)
@@ -796,12 +786,34 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
                     Width=$targetWidth;Expected=$expected;ExpectedLabel=$expectedLabel;Actual=$null;MenuNames=@()
                 }
                 $record.Attempts+=@($attemptRecord)
+                if($keyboard){
+                    $attemptRecord.FocusBefore=[BandProbe]::GetFocusedWindow($toolbar).ToInt64()
+                    $attemptRecord.FocusMethod='UIA'
+                    try{
+                        [System.Windows.Automation.AutomationElement]::FromHandle($toolbar).SetFocus()
+                    }catch{$attemptRecord.AutomationFocusError=$_.Exception.Message}
+                    if([BandProbe]::GetFocusedWindow($toolbar) -ne $toolbar){
+                        $attemptRecord.FocusMethod='ThreadInput'
+                        [BandProbe]::FocusControl($toolbar)
+                    }
+                    $attemptRecord.FocusAfter=[BandProbe]::GetFocusedWindow($toolbar).ToInt64()
+                    $attemptRecord.Foreground=[BandProbe]::GetForegroundWindow().ToInt64()
+                    Require ($attemptRecord.FocusAfter -eq $toolbar.ToInt64() -and $attemptRecord.Foreground -eq $top.ToInt64()) 'The toolbar did not retain focus before the F4 input'
+                    [BandProbe]::keybd_event(0x73,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::keybd_event(0x73,0,2,[UIntPtr]::Zero)
+                }else{
+                    Require ([BandProbe]::Hit($chevronX,$chevronY) -eq $rebar) 'Chevron click does not reach the rebar'
+                    Require ([BandProbe]::SetCursorPos($chevronX,$chevronY)) 'Cannot move cursor to chevron'
+                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                }
                 $menu=[IntPtr]::Zero
                 for($attempt=0;$attempt -lt 20;$attempt++){
                     $menu=[BandProbe]::FindPopupMenu($toolbar)
                     if($menu -ne [IntPtr]::Zero){break}
                     Start-Sleep -Milliseconds 100
                 }
+                $attemptRecord.FocusAfterInput=[BandProbe]::GetFocusedWindow($toolbar).ToInt64()
                 Require ($menu -ne [IntPtr]::Zero) 'The overflow menu did not open'
                 $menuBounds=[BandProbe]::ScreenClientRect($menu)
                 $attemptRecord.MenuBounds=$menuBounds
@@ -954,16 +966,19 @@ public static class BandProbe {
     }
     [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
     [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr hwnd);
-    public static bool FocusControl(IntPtr hwnd) {
+    public static IntPtr GetFocusedWindow(IntPtr hwnd) {
+        uint pid;
+        uint thread=GetWindowThreadProcessId(hwnd,out pid);
+        var info=new GuiThreadInfo {Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
+        return GetGUIThreadInfo(thread,ref info) ? info.Focus : IntPtr.Zero;
+    }
+    public static void FocusControl(IntPtr hwnd) {
         uint pid;
         uint target=GetWindowThreadProcessId(hwnd,out pid);
         uint current=GetCurrentThreadId();
-        if(!AttachThreadInput(current,target,true)) return false;
-        try {
-            SetFocus(hwnd);
-            var info=new GuiThreadInfo {Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
-            return GetGUIThreadInfo(target,ref info) && info.Focus==hwnd;
-        } finally {AttachThreadInput(current,target,false);}
+        if(!AttachThreadInput(current,target,true)) return;
+        try {SetFocus(hwnd);}
+        finally {AttachThreadInput(current,target,false);}
     }
     public static IntPtr FindPopupMenu(IntPtr hwnd) {
         uint pid;
