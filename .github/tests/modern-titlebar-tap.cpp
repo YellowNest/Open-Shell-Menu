@@ -42,6 +42,7 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
     ComPtr<IVisualTreeService> service;
     std::unique_ptr<VisibilityTransaction> transaction;
     std::atomic<bool> foreignThread{false};
+    std::atomic<unsigned> namedAdds{0}, matchingAdds{0}, foreignAdds{0};
     DWORD owner=0;
     HWND window=nullptr;
     HANDLE stop=nullptr;
@@ -123,7 +124,16 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
         if (phase==Phase::Ready)
         {
             if (!candidate || ambiguous || foreignThread.load() || removed)
-            { Fail("TARGET_NOT_UNIQUE_ON_OWNER",E_UNEXPECTED); return; }
+            {
+                Log("OWNER_THREAD",static_cast<HRESULT>(owner));
+                Log("NAMED_ADDS",static_cast<HRESULT>(namedAdds.load()));
+                Log("MATCHING_ADDS",static_cast<HRESULT>(matchingAdds.load()));
+                Log("FOREIGN_ADDS",static_cast<HRESULT>(foreignAdds.load()));
+                Log("CANDIDATE_PRESENT",candidate?S_OK:S_FALSE);
+                Log("CANDIDATE_AMBIGUOUS",ambiguous?S_FALSE:S_OK);
+                Log("CANDIDATE_REMOVED",removed?S_FALSE:S_OK);
+                Fail("TARGET_NOT_UNIQUE_ON_OWNER",E_UNEXPECTED); return;
+            }
             // Arm the recovery timer before making any change.
             if (!SetTimer(window,1,15000,nullptr))
             { Fail("RESTORE_TIMER_FAILED",E_FAIL); return; }
@@ -210,6 +220,7 @@ public:
             return hr;
         }
         CloseHandle(thread);
+        Log("OWNER_THREAD",static_cast<HRESULT>(owner));
         Log("SITE_READY");
         return S_OK;
     }
@@ -224,9 +235,20 @@ public:
     HRESULT STDMETHODCALLTYPE OnVisualTreeChange(ParentChildRelation,VisualElement element,
         VisualMutationType mutation) override
     {
+        if (mutation==Add && ModernTitleBar::Equals(element.Name,L"FileExplorerSearchBox"))
+        {
+            ++namedAdds;
+            Log("NAMED_ADD_THREAD",static_cast<HRESULT>(GetCurrentThreadId()));
+            if (ModernTitleBar::IsSearchBox(element)) ++matchingAdds;
+            else Log("NAMED_ADD_TYPE_MISMATCH",E_UNEXPECTED);
+        }
         if (GetCurrentThreadId()!=owner)
         {
-            if (ModernTitleBar::IsSearchBox(element)) foreignThread.store(true);
+            if (ModernTitleBar::IsSearchBox(element))
+            {
+                foreignThread.store(true);
+                if (mutation==Add) ++foreignAdds;
+            }
             return S_OK;
         }
         if (mutation==Remove)
@@ -242,7 +264,8 @@ public:
             return S_OK;
         if (!ModernTitleBar::IsSearchBox(element))
         { ambiguous=true; Log("TARGET_TYPE_MISMATCH",E_UNEXPECTED); return S_OK; }
-        if (candidate && candidate!=element.Handle) ambiguous=true;
+        if (candidate && candidate!=element.Handle)
+        { ambiguous=true; Log("MULTIPLE_OWNER_CANDIDATES",E_UNEXPECTED); }
         candidate=element.Handle;
         return S_OK;
     }
