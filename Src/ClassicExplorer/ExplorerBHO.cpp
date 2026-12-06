@@ -268,9 +268,8 @@ LRESULT CALLBACK CExplorerBHO::HookKeyboard( int nCode, WPARAM wParam, LPARAM lP
 {
 	if (nCode==HC_ACTION)
 	{
-		// Check before Explorer can translate F4 to its address bar command.
 		if (wParam==VK_F4 && !(lParam&0x80000000) && GetKeyState(VK_MENU)>=0 &&
-			GetKeyState(VK_CONTROL)>=0 && GetKeyState(VK_SHIFT)>=0 && CBandWindow::HandleOverflowKey((lParam&0x40000000)!=0))
+			GetKeyState(VK_CONTROL)<0 && GetKeyState(VK_SHIFT)<0 && CBandWindow::HandleOverflowKey((lParam&0x40000000)!=0))
 			return 1;
 		TlsData *pTlsData=GetTlsData();
 		if (!pTlsData->bho)

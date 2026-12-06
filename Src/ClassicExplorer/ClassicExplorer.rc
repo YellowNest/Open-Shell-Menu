@@ -375,7 +375,7 @@ BEGIN
     IDS_LIST_MODE           "Text is on the side"
     IDS_LIST_MODE_TIP       "When this is checked, the toolbar is in list mode. The button text shows next to the icon instead of under the icon"
     IDS_RESIZEABLE          "Resizeable toolbar"
-    IDS_RESIZEABLE_TIP      "When this is checked, the toolbar can be resized to be smaller than its full size. The buttons that don't fit on screen can be accessed by clicking on the small chevron button"
+    IDS_RESIZEABLE_TIP      "When this is checked, the toolbar can be resized to be smaller than its full size. Click the chevron to see buttons that don't fit. In tabbed File Explorer, you can also press Ctrl+Shift+F4."
     IDS_BUTTONS_SETTINGS    "Toolbar Buttons"
     IDS_NAVIGATION_SETTINGS "Navigation Pane"
     IDS_TREE_STYLE          "Navigation pane style"
