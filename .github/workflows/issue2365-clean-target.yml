@@ -1,0 +1,479 @@
+name: Classic Explorer Overflow Validation
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - test/classic-explorer-overflow
+    paths:
+      - '.github/workflows/issue2365-clean-target.yml'
+      - '.github/tests/**'
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-overflow-test" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - name: Record installer and product source
+        shell: pwsh
+        run: |
+          $path = 'Src/Setup/Final'
+          $installers = @(Get-ChildItem "$path/OpenShellSetup*.exe")
+          if ($installers.Count -ne 1) { throw 'Expected exactly one installer' }
+          (Get-FileHash $installers[0].FullName).Hash.ToLowerInvariant() | Set-Content "$path/installer.sha256"
+          (git rev-parse HEAD:Src) | Set-Content "$path/source.tree"
+          (git rev-parse HEAD) | Set-Content "$path/source.sha"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: classic-explorer-overflow-setup
+          path: |
+            Src/Setup/Final/OpenShellSetup*.exe
+            Src/Setup/Final/installer.sha256
+            Src/Setup/Final/source.tree
+            Src/Setup/Final/source.sha
+          if-no-files-found: error
+          retention-days: 7
+
+  preflight:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate diagnostic harness before VM provisioning
+        shell: powershell
+        run: .github/tests/issue2365-flicker-preflight.ps1
+  native-win11:
+    needs: [build, preflight]
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['25H2', '26H2']
+    env:
+      WINDOWS_VERSION: ${{ matrix.version }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          if [[ "$WINDOWS_VERSION" == 26H2 ]]; then
+            cp .github/tests/issue2365-target-install.bat "$ROOT/oem/install.bat"
+          else
+            cp .github/tests/issue2365-oem-install.bat "$ROOT/oem/install.bat"
+          fi
+          cp .github/tests/issue2365-target-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
+          cp .github/tests/issue2365-production-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-target-upgrade.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - uses: actions/download-artifact@v8
+        with:
+          name: classic-explorer-overflow-setup
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Confirm exact tested build and installer identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$GITHUB_SHA"
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.tree")" = "$(git rev-parse HEAD:Src)"
+          echo "CANDIDATE_BUILD_SHA=$GITHUB_SHA"
+          echo "CANDIDATE_SRC_TREE=$(git rev-parse HEAD:Src)"
+      - name: Download verified 26H2 media and servicing packages
+        if: matrix.version == '26H2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          curl --fail --location --retry 3 --output "$ROOT/26h2.iso" 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso'
+          echo "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38  $ROOT/26h2.iso" | sha256sum -c
+          mkdir -p "$ROOT/shared/packages"
+          cd "$ROOT/shared/packages"
+          curl --fail --location --retry 4 --output windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu'
+          curl --fail --location --retry 4 --output windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1b9e8131-8078-4e85-9ddd-0610a6441e33/public/windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu'
+          sha1sum -c <<'HASHES'
+          953449672073f8fb99badb4cc6d5d7849b9c83e8  windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu
+          ed1098ec42ade595190d4af1134f9ea60cd242ca  windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu
+          HASHES
+          touch ready.txt
+      - name: Run Explorer activation probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
+          actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
+          echo "CANDIDATE_INSTALLER_SHA256=$actual"
+          df -h "$ROOT"
+          free -h
+          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+          sudo docker pull "$image"
+          PASS="$(openssl rand -hex 16)"
+          version=11
+          media=()
+          if [[ "$WINDOWS_VERSION" == 26H2 ]]; then
+            version=11e
+            media=(-v "$ROOT/26h2.iso:/custom.iso:ro")
+          fi
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION="$version" -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -e QMP=/storage/issue2365-boot-qmp.sock \
+            "${media[@]}" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            "$image"
+          for i in $(seq 1 400); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            # Preserve pre-guest boot evidence without sending input or modifying VM state.
+            case "$i" in
+              8|24|48|96|192|320)
+                if ! test -e "$ROOT/shared/issue2365-upgrade.json" && ! test -e "$ROOT/shared/issue2365-report.json"; then
+                  if sudo test -S "$ROOT/storage/issue2365-boot-qmp.sock"; then
+                    sudo timeout 15s python3 - "$ROOT/storage/issue2365-boot-qmp.sock" "$i" <<'QMP' || echo "BOOT_QMP_CAPTURE_FAILED=$i"
+          import json, socket, sys
+          sock_path, poll = sys.argv[1:]
+          with socket.socket(socket.AF_UNIX) as sock:
+              sock.settimeout(8)
+              sock.connect(sock_path)
+              with sock.makefile('rwb') as stream:
+                  def receive():
+                      line = stream.readline()
+                      if not line:
+                          raise RuntimeError('QMP disconnected')
+                      return json.loads(line)
+                  def command(name, arguments=None):
+                      request = {'execute': name, 'id': name}
+                      if arguments is not None:
+                          request['arguments'] = arguments
+                      stream.write((json.dumps(request) + '\n').encode())
+                      stream.flush()
+                      while True:
+                          response = receive()
+                          if response.get('id') == name:
+                              if 'error' in response:
+                                  raise RuntimeError(response['error'])
+                              return response['return']
+                  assert 'QMP' in receive()
+                  command('qmp_capabilities')
+                  print('BOOT_QMP_STATUS', poll, command('query-status'))
+                  command('screendump', {'filename': '/storage/issue2365-boot-' + poll + '.ppm'})
+          QMP
+                    if sudo test -s "$ROOT/storage/issue2365-boot-$i.ppm"; then
+                      sudo cp "$ROOT/storage/issue2365-boot-$i.ppm" "$ROOT/evidence/"
+                      sudo chmod a+r "$ROOT/evidence/issue2365-boot-$i.ppm"
+                    fi
+                  else
+                    echo "BOOT_QMP_SOCKET_UNAVAILABLE=$i"
+                  fi
+                  sudo du -h "$ROOT/storage" || true
+                fi
+                ;;
+            esac
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
+              ls -lah "$ROOT/shared"
+              df -h "$ROOT"
+              sudo docker stats --no-stream issue2365-win11 || true
+              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
+              if test -f "$ROOT/shared/issue2365-report.json"; then
+                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
+              fi
+            fi
+            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
+              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
+              sudo docker inspect -f '{{json .State}}' issue2365-win11
+              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
+              exit 3
+            fi
+            sleep 15
+          done
+          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,os,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          for key in ('Stage','OS','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+            print(key, r.get(key))
+          assert r.get('Terminal') is True, 'Guest did not complete'
+          assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert r.get('TargetBuildReached') is True, r.get('OS')
+          assert r['OS']['Build']>=26300 and (r['OS']['Build']>26300 or r['OS']['UBR']>=10075), r['OS']
+          from pathlib import Path
+          assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
+          assert r.get('MarkerAbsent') is True
+          assert r.get('VisibleSeparateLayouts')==4
+          assert r.get('CrashQueryStatus')=='COMPLETE' and not r.get('CrashEvents'), r.get('CrashEvents')
+          for s in r['Snapshots']:
+            print('WINDOW',s['Label'],s['ExplorerPid'],s.get('ClassicExplorerModules'))
+            print('CONFIRMED_TOOLBARS',s.get('ConfirmedToolbars'))
+            print('ALTERNATE_LAYOUT',s.get('AlternateLayout'))
+            print('HOST_CANDIDATES',[c for c in s['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow'))])
+          assert len(r.get('Snapshots',[]))==4
+          assert len(r.get('Calls',[]))==2
+          for folder in ('C:\\Windows','C:\\Users'):
+            samples=[s for s in r['Snapshots'] if s['Label']==folder+': after explicit ShowBrowserBar']
+            assert len(samples)==1, 'Missing snapshot: '+folder
+            assert any(x['FitsHost'] and x['SeparateFromContent'] for x in samples[0].get('AlternateLayout',[])), 'No visible separate toolbar: '+folder
+          print('LAYOUT_PROBE_PASS (26H2 clean candidate)')
+          tests=r.get('NavigationTests',[])
+          assert len(tests)==2, 'Missing navigation test results'
+          activation=r.get('ActivationTests',[])
+          assert len(activation)>=4 and all(a['Passed'] and a['After']==a['Target'] for a in activation), activation
+          for t in tests:
+            assert t['Passed'] and t.get('Before')==t['Folder'] and t.get('After')=='C:\\', t
+          print('UP_BUTTON_NAVIGATION_PASS (target build; other commands unverified)')
+          resize=r.get('ResizeTests',[])
+          assert len(resize)==2, 'Missing resize results'
+          for t in resize:
+            assert len(t.get('Checks',[]))==2 and t['Passed'], t
+          print('RESIZE_RESTORE_PASS (target build)')
+          tabs=r.get('TabTests',[])
+          assert len(tabs)==1, 'Missing tab lifecycle result'
+          t=tabs[0]
+          assert t.get('Passed'), t
+          checks=t.get('Checks',[])
+          assert [c['Label'] for c in checks]==['FIRST','SECOND','SWITCH_FIRST','FIRST_UP','SWITCH_SECOND','SECOND_UP','CLOSE_SECOND'], t
+          assert all(c['Passed'] and c['Actual']==c['Expected'] and c['ActiveHosts']==c['ScreenToolbars']==1 and c['HostLayoutValid'] and c['VisibleToolbars']==c['VisibleWrappers']==c['VisibleHosts'] for c in checks), t
+          assert all(c['VisibleHosts']==n for c,n in zip(checks,[1,2,2,2,2,2,1])), t
+          assert all(sum(e['ToolbarOwnHits'] for e in c['HostEvidence'])==5 for c in checks), t
+          clicks=t.get('Clicks',[])
+          assert len(clicks)==2 and all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in clicks), t
+          closed=t.get('ClosedHandles',[])
+          assert len(closed)==7 and all(c['Destroyed'] for c in closed), t
+          print('TAB_LIFECYCLE_PASS (26H2; target build)')
+          history=r.get('HistoryTests',[])
+          assert len(history)==1 and history[0]['Passed'], history
+          h=history[0]
+          assert [c['Label'] for c in h['Checks']]==['HISTORY_START','BACK','FORWARD'], h
+          assert all(c['Passed'] and c['Actual']==c['Expected'] for c in h['Checks']), h
+          assert [c['Command'] for c in h['Clicks']]==[2,3], h
+          assert all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in h['Clicks']), h
+          print('BACK_FORWARD_MOUSE_PASS (26H2 clean candidate)')
+          # Diagnostic completeness is distinct from a functional pass.
+          f=r.get('FlickerProbe',{})
+          actions=f.get('Actions',[])
+          print('FLICKER_PROBE_STATUS',f.get('Completed'),f.get('Error'))
+          assert f.get('Completed'),(f.get('Error'),f.get('FailureLine'),[a.get('Mode') for a in actions])
+          modes=['IDLE','SELECT','OPEN','REFRESH']
+          assert list(dict.fromkeys(a['Mode'] for a in actions))==modes,[a['Mode'] for a in actions]
+          assert [modes.index(a['Mode']) for a in actions]==sorted(modes.index(a['Mode']) for a in actions)
+          for mode in modes:
+            attempts=[a for a in actions if a['Mode']==mode]
+            assert 1<=len(attempts)<=3 and [a['Attempt'] for a in attempts]==list(range(1,len(attempts)+1)), mode
+          layout_failures=[]
+          coverage_by_mode={m:[] for m in modes}
+          for a in actions:
+            rows=[dict(zip(f['Columns'].split(','),s.split(','))) for s in a['Samples']]
+            assert all(len(s.split(','))==len(f['Columns'].split(',')) for s in a['Samples'])
+            assert a['Actual']==a['Expected'],a['Mode']
+            assert len(a['ClickMs'])=={'IDLE':0,'SELECT':1,'OPEN':2,'REFRESH':1}[a['Mode']]
+            valid=[x for x in rows if int(x['foreground'])==f['Top']]
+            baseline=[x for x in valid if int(x['end_ms'])<350]
+            assert len(baseline)>=5 and all(x['hit_kind']=='toolbar' and x['toolbar_visible']=='1' for x in baseline), (a['Mode'],'invalid geometry baseline')
+            elapsed=[int(x['start_ms']) for x in rows]
+            gaps=[b-a for a,b in zip(elapsed,elapsed[1:])]
+            print('FLICKER_GEOMETRY_SUMMARY',a['Mode'],'count',len(rows),'foreground_samples',len(valid),'max_gap_ms',max(gaps),'click_ms',a['ClickMs'])
+            def overlaps(x):
+              if x['view_rect']=='-' or x['toolbar_rect']=='-': return False
+              v=list(map(int,x['view_rect'].split(':'))); t=list(map(int,x['toolbar_rect'].split(':')))
+              return x['view_visible']=='1' and max(v[0],t[0])<min(v[2],t[2]) and max(v[1],t[1])<min(v[3],t[3])
+            unusual=[x for x in valid if x['toolbar_exists']!='1' or x['toolbar_visible']!='1' or x['wrapper_visible']!='1' or x['hit_kind']!='toolbar' or overlaps(x)]
+            for x in unusual:
+              print('FLICKER_GEOMETRY_ANOMALY',a['Mode'],x)
+            print('FLICKER_GEOMETRY_OBSERVED_SAMPLES',a['Mode'],len(unusual))
+            coverage_ok=max(gaps)<=50 and len(valid)==len(rows)
+            coverage_by_mode[a['Mode']].append(coverage_ok)
+            print('FLICKER_ATTEMPT_COVERAGE',a['Mode'],a['Attempt'],coverage_ok,max(gaps),len(valid),len(rows))
+            if unusual:
+              layout_failures.append((a['Mode'],'overlap or loss of hit ownership',len(unusual)))
+            pixels=[dict(zip(f['PixelColumns'].split(','),s.split(','))) for s in a.get('PixelSamples',[])]
+            pixel_valid=[x for x in pixels if int(x['foreground'])==f['Top']]
+            pixel_base=[x for x in pixel_valid if int(x['end_ms'])<350]
+            pixel_gaps=[int(y['start_ms'])-int(x['start_ms']) for x,y in zip(pixels,pixels[1:])]
+            print('FLICKER_PIXEL_SUMMARY',a['Mode'],'count',len(pixels),'max_gap_ms',max(pixel_gaps,default=-1),'error',a.get('PixelError'))
+            pixel_ok=bool(len(pixel_base)>=3 and all(int(x['distinct_valid_colors'])>=3 for x in pixel_base) and pixel_gaps and max(pixel_gaps)<=80 and len(pixel_valid)>=len(pixels)*0.95 and not a.get('PixelError'))
+            if not pixel_ok:
+              print('FLICKER_PIXEL_COVERAGE_LIMITED',a['Mode'],'visual absence cannot be inferred')
+            else:
+              for x in pixel_valid:
+                if int(x['distinct_valid_colors'])<=2:
+                  print('FLICKER_PIXEL_LOW_CONTRAST',a['Mode'],x['start_ms'],x['end_ms'],x['distinct_valid_colors'])
+          for mode,attempts in coverage_by_mode.items():
+            assert not any(attempts[:-1]), ('Unexpected replay after complete coverage',mode,attempts)
+            if not any(attempts):
+              layout_failures.append((mode,'insufficient geometry coverage after bounded retries',attempts))
+          print('FLICKER_GEOMETRY_STATUS',layout_failures)
+          # BMP evidence: compare non-background toolbar pixels against the
+          # same horizontal position in the rows immediately below it.
+          # Compare each result with the refresh control at identical size.
+          import struct
+          def bmp(path):
+            b=path.read_bytes()
+            offset=struct.unpack_from('<I',b,10)[0]
+            width,height,planes,bits,compression=struct.unpack_from('<iiHHI',b,18)
+            assert b[:2]==b'BM' and planes==1 and bits==24 and compression==0 and width>0 and height!=0, path
+            stride=(width*3+3)&~3
+            assert len(b)>=offset+stride*abs(height),path
+            def pixel(x,y):
+              row=abs(height)-1-y if height>0 else y
+              i=offset+row*stride+x*3
+              return tuple(b[i:i+3])
+            return width,abs(height),pixel
+          def score(width, height, pixel, row):
+            # Background comes from the same scanline near the right edge.
+            # Sample only left-side distinctive pixels (buttons/icons).
+            def close(a,b): return max(abs(x-y) for x,y in zip(a,b))<=8
+            points=[(x,y,pixel(x,y)) for y in range(2,row-2,2)
+                    for x in range(4,min(200,width-8),2)
+                    if not close(pixel(x,y),pixel(width-4,y))]
+            if len(points)<30: return len(points),None,None
+            scores=[(sum(close(c,pixel(x,y+d)) for x,y,c in points)/len(points),d)
+                    for d in range(row-2,min(2*row+1,height-row+2))]
+            best=max(scores)
+            return len(points),round(best[0],4),best[1]
+          # Positive/negative control: a synthetic duplicate vs a blank lower row.
+          def fixture(duplicate):
+            return lambda x,y: (20,40,60) if (duplicate or y<20) and x<60 and 4<=y%20<16 else (240,240,240)
+          assert score(240,60,fixture(True),20)[1]==1.0
+          assert score(240,60,fixture(False),20)[1]==0.0
+          vis=r.get('ResizeVisual',{})
+          print('RESIZE_VISUAL_STATUS',vis.get('Completed'),vis.get('Error'),vis.get('FailureLine'),vis.get('Drags'))
+          assert vis.get('Completed'),('RESIZE_HARNESS_FAILURE',vis.get('Error'),vis.get('FailureLine'))
+          captures=vis['Captures']
+          assert len(captures)==17 and len(vis['Drags'])==4, 'Incomplete resize evidence'
+          results={}
+          for c in captures:
+            width,height,pixel=bmp(Path(sys.argv[1]).with_name(c['File']))
+            assert width==c['Width'] and height==3*c['RowHeight'],c['Label']
+            n,s,offset=score(width,height,pixel,c['RowHeight'])
+            results[c['Label']]=(n,s,offset)
+            print('RESIZE_VISUAL_SAMPLE',c['Label'],'distinctive',n,'match',s,'offset',offset,'toolbars',c['VisibleToolbars'],'wrappers',c['VisibleWrappers'])
+          duplicates=[]
+          limited=[]
+          base_n,base_score,base_offset=results['baseline']
+          if base_score is None or base_score>=0.45:
+            limited.append(('baseline',base_n,base_score))
+          for c in captures:
+            label=c['Label']
+            if c['VisibleToolbars']!=1 or c['VisibleWrappers']!=1:
+              duplicates.append((label,'HWND_COUNT',c['VisibleToolbars'],c['VisibleWrappers']))
+            n,s,offset=results[label]
+            if s is None:
+              limited.append((label,n,s))
+              continue
+            if label=='baseline': continue
+            if s>=0.80 and base_score is not None and s-base_score>=0.35:
+              duplicates.append((label,'PIXEL_DUPLICATE',s,base_score,offset))
+            elif not label.endswith('-refresh'):
+              control=label.rsplit('-',1)[0]+'-refresh'
+              cn,cs,co=results[control]
+              if cs is not None and s>=0.80 and s-cs>=0.35:
+                duplicates.append((label,'PIXEL_DUPLICATE',s,cs,offset))
+          print('RESIZE_DUPLICATE_REPRODUCED' if duplicates else 'RESIZE_DUPLICATE_NOT_DETECTED',duplicates)
+          print('RESIZE_VISUAL_COVERAGE_LIMITED',limited)
+          settled_limited=[v for v in limited if not v[0].endswith('-0')]
+          width=r.get('CustomWidth',{})
+          print('CUSTOM_WIDTH_STATUS',width.get('Completed'),width.get('Error'),width.get('FailureLine'))
+          samples=width.get('Checks',[])
+          for sample in samples:
+            print('CUSTOM_WIDTH_SAMPLE',sample)
+          assert width.get('Completed') and len(samples)==4,('CUSTOM_WIDTH_HARNESS_OR_LAYOUT_FAILURE',width.get('Error'),width.get('FailureLine'))
+          assert [s['RequestedWidth'] for s in samples]==[960,640,420,1220]
+          for sample in samples:
+            buttons=sample['Buttons']
+            assert [b['Index'] for b in buttons]==list(range(12)),sample
+            assert sample['Clipped']+sample['FullyVisible']+sample['HitMismatch']==12,sample
+            assert sample['VisibleWidth']<=sample['ClientWidth'],sample
+            capture=sample['Capture']
+            w,h,_=bmp(Path(sys.argv[1]).with_name(capture['File']))
+            assert (w,h)==(capture['Width'],capture['Height']) and w==sample['VisibleWidth'],capture
+            assert all(len(b['Hits'])==3 for b in buttons if b['Fits']),sample
+            if sample['RequestedWidth']!=sample['ActualWidth']:
+              print('CUSTOM_WIDTH_WINDOW_CLAMPED',sample['RequestedWidth'],sample['ActualWidth'])
+          assert all(s['FullyVisible']>0 for s in samples), 'No accessible button in at least one width'
+          assert all(s['HitMismatch']==0 for s in samples), 'Fully visible button hit ownership mismatch'
+          print('CUSTOM_WIDTH_CLIPPING_OBSERVED',width.get('ClippedObserved'))
+          assert samples[-1]['FullyVisible']==12, 'Widening did not restore all toolbar buttons'
+          for sample,activation in zip(samples[1:3],('Mouse','F4')):
+            assert sample['Clipped']>0,('OVERFLOW_NOT_EXERCISED',sample)
+            result=sample.get('Overflow')
+            assert result and result['Input']==activation and result['Actual']==result['Expected'],result
+          print('OVERFLOW_COMMANDS_PASS')
+          assert not duplicates, ('RESIZE_PRODUCT_FAILURE',duplicates)
+          assert not settled_limited, ('RESIZE_HARNESS_FAILURE',settled_limited)
+          assert not layout_failures, ('FLICKER_GEOMETRY_FAILURE',layout_failures)
+          print('FLICKER_GEOMETRY_REGRESSION_PASS (sampled navigation and F5)')
+          print('RESIZE_SETTLED_VISUAL_PASS')
+
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/installer.sha256" "$ROOT/shared/source.sha" "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"resize-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"custom-width-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
+          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: classic-explorer-overflow-${{ matrix.version }}-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn

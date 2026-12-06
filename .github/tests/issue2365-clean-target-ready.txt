@@ -1,0 +1,2 @@
+Validate host/view lifecycle, initialisation retries, navigation and restore; preserve previous visual checks.
+Measure 12 labelled buttons at 960/640/420 pixels using clipped client bounds, native hit-test and full-width BMPs; reuse verified lifecycle installer.
