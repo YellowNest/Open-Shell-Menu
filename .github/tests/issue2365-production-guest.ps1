@@ -672,7 +672,7 @@ function TestAlternateLifecycle($window) {
 
 # Verify clipped commands through actual mouse and keyboard interaction.
 function TestCustomToolbarWidth($shell,[string]$settings) {
-    $record=[ordered]@{Completed=$false;Checks=@();ClippedObserved=$false}
+    $record=[ordered]@{Completed=$false;Checks=@();Attempts=@();ClippedObserved=$false}
     $saved=$null
     $savedResize=$null
     $window=$null
@@ -788,23 +788,63 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
                     [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
                     [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
                 }
-                $opened=$false
-                for($attempt=0;$attempt -lt 20;$attempt++){
-                    if([BandProbe]::IsMenuActive($toolbar)){$opened=$true;break}
-                    Start-Sleep -Milliseconds 100
-                }
-                Require $opened 'The overflow menu did not open'
-                $keys.SendKeys('{HOME}{ENTER}')
                 $firstHidden=$sample.Buttons|Where-Object {-not $_.Fits}|Select-Object -First 1
                 $expected=$targets[$firstHidden.Index]
-                $actual=$null
+                $expectedLabel='Tool command '+($firstHidden.Index+1)
+                $attemptRecord=[ordered]@{
+                    Input=if($keyboard){'F4'}else{'Mouse'}
+                    Width=$targetWidth;Expected=$expected;ExpectedLabel=$expectedLabel;Actual=$null;MenuNames=@()
+                }
+                $record.Attempts+=@($attemptRecord)
+                $menu=[IntPtr]::Zero
+                for($attempt=0;$attempt -lt 20;$attempt++){
+                    $menu=[BandProbe]::FindPopupMenu($toolbar)
+                    if($menu -ne [IntPtr]::Zero){break}
+                    Start-Sleep -Milliseconds 100
+                }
+                Require ($menu -ne [IntPtr]::Zero) 'The overflow menu did not open'
+                $menuBounds=[BandProbe]::ScreenClientRect($menu)
+                $attemptRecord.MenuBounds=$menuBounds
+                $menuBitmap=[System.Drawing.Bitmap]::new(($menuBounds.Right-$menuBounds.Left),($menuBounds.Bottom-$menuBounds.Top))
+                $menuGraphics=[System.Drawing.Graphics]::FromImage($menuBitmap)
+                try{
+                    $menuGraphics.CopyFromScreen($menuBounds.Left,$menuBounds.Top,0,0,$menuBitmap.Size)
+                    $menuBitmap.Save((Join-Path $outDir ('overflow-menu-'+$targetWidth+'.bmp')),[System.Drawing.Imaging.ImageFormat]::Bmp)
+                }finally{$menuGraphics.Dispose();$menuBitmap.Dispose()}
+                $menuUI=[System.Windows.Automation.AutomationElement]::FromHandle($menu)
+                $menuItemCondition=[System.Windows.Automation.PropertyCondition]::new(
+                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                    [System.Windows.Automation.ControlType]::MenuItem)
+                $menuItems=$menuUI.FindAll([System.Windows.Automation.TreeScope]::Descendants,$menuItemCondition)
+                $attemptRecord.MenuNames=@($menuItems|ForEach-Object {$_.Current.Name})
+                Require ($attemptRecord.MenuNames.Count -gt 0 -and $attemptRecord.MenuNames[0] -eq $expectedLabel) 'The first menu item does not match the first clipped button'
+                if($keyboard){
+                    # The application selects nothing when it explicitly opens a popup.
+                    # Move to the first selectable row with a physical Down key.
+                    [BandProbe]::keybd_event(0x28,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::keybd_event(0x28,0,2,[UIntPtr]::Zero)
+                    Start-Sleep -Milliseconds 150
+                    [BandProbe]::keybd_event(0x0d,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::keybd_event(0x0d,0,2,[UIntPtr]::Zero)
+                }else{
+                    $point=$menuItems[0].GetClickablePoint()
+                    Require ([BandProbe]::Hit([int]$point.X,[int]$point.Y) -eq $menu) 'Menu row is covered by another window'
+                    Require ([BandProbe]::SetCursorPos([int]$point.X,[int]$point.Y)) 'Cannot move cursor to the first menu item'
+                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                }
+                for($attempt=0;$attempt -lt 20;$attempt++){
+                    if([BandProbe]::FindPopupMenu($toolbar) -eq [IntPtr]::Zero){break}
+                    Start-Sleep -Milliseconds 100
+                }
+                Require ([BandProbe]::FindPopupMenu($toolbar) -eq [IntPtr]::Zero) 'The menu stayed open after selection'
                 for($attempt=0;$attempt -lt 10;$attempt++){
                     Start-Sleep -Milliseconds 500
-                    $actual=ReadActiveTabPath $keys $top
-                    if($actual -eq $expected){break}
+                    $attemptRecord.Actual=ReadActiveTabPath $keys $top
+                    if($attemptRecord.Actual -eq $expected){break}
                 }
-                $sample.Overflow=@{Input=if($keyboard){'F4'}else{'Mouse'};Expected=$expected;Actual=$actual}
-                Require ($actual -eq $expected) 'The first clipped command did not navigate to its target'
+                $sample.Overflow=$attemptRecord
+                Require ($attemptRecord.Actual -eq $expected) 'The first clipped command did not navigate to its target'
                 SetActiveTabPath $keys $top $folder
             }
             $record.Checks+=@($sample)
@@ -925,11 +965,14 @@ public static class BandProbe {
             return GetGUIThreadInfo(target,ref info) && info.Focus==hwnd;
         } finally {AttachThreadInput(current,target,false);}
     }
-    public static bool IsMenuActive(IntPtr hwnd) {
+    public static IntPtr FindPopupMenu(IntPtr hwnd) {
         uint pid;
-        uint thread=GetWindowThreadProcessId(hwnd,out pid);
-        var info=new GuiThreadInfo {Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
-        return GetGUIThreadInfo(thread,ref info) && (info.Flags&4)!=0;
+        uint owner=GetWindowThreadProcessId(hwnd,out pid);
+        for(IntPtr menu=IntPtr.Zero;(menu=FindWindowEx(IntPtr.Zero,menu,"#32768",null))!=IntPtr.Zero;) {
+            uint menuPid;
+            if(IsWindowVisible(menu) && GetWindowThreadProcessId(menu,out menuPid)==owner) return menu;
+        }
+        return IntPtr.Zero;
     }
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk,byte scan,uint flags,UIntPtr extra);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
