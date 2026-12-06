@@ -252,12 +252,28 @@ LRESULT CALLBACK CBandWindow::ToolbarSubclassProc( HWND hWnd, UINT uMsg, WPARAM 
 
 bool CBandWindow::HandleOverflowKey( bool repeat )
 {
-	HWND focus=::GetFocus();
+	HWND top=::GetForegroundWindow();
+	wchar_t name[32];
+	if (!::GetClassName(top,name,_countof(name)) || _wcsicmp(name,L"CabinetWClass")!=0)
+		return false;
+
+	// Inactive hosts may still have WS_VISIBLE. Find the frontmost tab host.
+	HWND host=NULL;
+	do
+	{
+		host=::FindWindowEx(top,host,L"ShellTabWindowClass",NULL);
+	} while (host && !::IsWindowVisible(host));
+	if (!host || GetWindowThreadProcessId(host,NULL)!=GetCurrentThreadId())
+		return false;
+
+	HWND wrapper=::FindWindowEx(host,NULL,GetWndClassInfo().m_wc.lpszClassName,NULL);
+	HWND rebar=wrapper?::FindWindowEx(wrapper,NULL,REBARCLASSNAME,NULL):NULL;
+	HWND toolbar=rebar?::FindWindowEx(rebar,NULL,TOOLBARCLASSNAME,NULL):NULL;
 	DWORD_PTR data;
-	if (!focus || !GetWindowSubclass(focus,ToolbarSubclassProc,0,&data))
+	if (!toolbar || !::IsWindowVisible(toolbar) || !GetWindowSubclass(toolbar,ToolbarSubclassProc,0,&data))
 		return false;
 	CBandWindow *band=(CBandWindow*)data;
-	if (!band->m_ToolbarRebar)
+	if (band->m_ToolbarRebar!=rebar)
 		return false;
 
 	REBARBANDINFO info={sizeof(info),RBBIM_IDEALSIZE};
