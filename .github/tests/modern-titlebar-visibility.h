@@ -189,6 +189,7 @@ public:
         if (FAILED(hr)) return hr;
         const auto* restored=FindVisibility(after,local);
         if (!restored || local || restored->Index!=m_index ||
+            !Equals(restored->Type,L"Microsoft.UI.Xaml.Visibility") ||
             !Equals(restored->Value,L"Visible") ||
             after.sources[restored->PropertyChainIndex].Source!=BaseValueSourceDefault)
             return E_UNEXPECTED;
