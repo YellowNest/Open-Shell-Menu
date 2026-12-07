@@ -83,7 +83,7 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
 }
 # Explorer can open a folder without granting the caller foreground ownership.
 # Transfer foreground ownership without clicking an unrelated window.
-function ActivateTestExplorer([IntPtr]$top) {
+function ActivateTestExplorer([IntPtr]$top,[switch]$CaptionClick) {
     $record=[ordered]@{Target=$top.ToInt64();Before=[BandProbe]::GetForegroundWindow().ToInt64();Method='FOREGROUND_HANDOFF';Passed=$false}
     try {
         $cls=[Text.StringBuilder]::new(256)
@@ -101,6 +101,25 @@ function ActivateTestExplorer([IntPtr]$top) {
             $record.Method='THREAD_INPUT_HANDOFF'
             $record.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
             Start-Sleep -Milliseconds 500
+        }
+        if($CaptionClick -and [BandProbe]::GetForegroundWindow() -ne $top){
+            $bounds=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($top,[ref]$bounds)) 'Cannot read Explorer bounds for foreground recovery'
+            $record.Method='CAPTION_CLICK'
+            foreach($offset in @(12,22,32)){
+                $y=$bounds.Top+$offset
+                foreach($fraction in @(0.5,0.65,0.35,0.8,0.2)){
+                    $x=$bounds.Left+[int](($bounds.Right-$bounds.Left)*$fraction)
+                    if([BandProbe]::Hit($x,$y) -ne $top -or [BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
+                    Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move cursor to Explorer caption'
+                    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                    [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                    $record.CaptionPoint=@{X=$x;Y=$y}
+                    Start-Sleep -Milliseconds 250
+                    break
+                }
+                if([BandProbe]::GetForegroundWindow() -eq $top){break}
+            }
         }
         $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
         Require $record.Passed 'Selected Explorer window did not acquire foreground ownership'
@@ -252,10 +271,11 @@ function SetActiveTabPath($keys,[IntPtr]$top,[string]$path) {
     $keys.SendKeys('{ENTER}')
     Start-Sleep -Seconds 2
 }
-function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expected) {
+function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expected,[switch]$SingleWindow) {
     for($i=0;$i -lt 10;$i++){
         Start-Sleep -Milliseconds 500
-        $actual=ReadActiveTabPath $keys $top
+        if($SingleWindow){$actual=[string]$window.Document.Folder.Self.Path}
+        else{$actual=ReadActiveTabPath $keys $top}
         if($actual -eq $expected){break}
     }
     Snapshot $window ('TAB: '+$label) $false $true
@@ -707,24 +727,25 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
         $shell=New-Object -ComObject Shell.Application
         $window=WaitFolder $shell $folder
         $top=[IntPtr][long]$window.HWND
-        $keys=New-Object -ComObject WScript.Shell
         [void][BandProbe]::ShowWindow($top,9)
-        ActivateTestExplorer $top
-        $check=CheckActiveTab $window $keys $top 'CUSTOM_WIDTH_START' $folder
-        Require $check.Passed 'Custom toolbar initial layout unavailable'
+        ActivateTestExplorer $top -CaptionClick
+        $check=CheckActiveTab $window $null $top 'CUSTOM_WIDTH_START' $folder -SingleWindow
+        Require ($check.Passed -and $check.VisibleHosts -eq 1) 'Expected a separate, single-tab Explorer window'
         $toolbar=[IntPtr][long]$check.Toolbar
         Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 12) 'CUSTOM_WIDTH_FIXTURE_NOT_LOADED'
         $original=New-Object 'BandProbe+Rect'
         Require ([BandProbe]::GetWindowRect($top,[ref]$original)) 'Cannot read initial Explorer bounds'
-                $origHeight=$original.Bottom-$original.Top
+        $origHeight=$original.Bottom-$original.Top
         $outDir=$null
         foreach($root in $roots){if(Test-Path $root){$outDir=$root;break}}
         Require ($null -ne $outDir) 'Evidence share unavailable'
-        foreach($targetWidth in @(960,640,420,1260)){
+        foreach($targetWidth in @(420,640,960,1260)){
             Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,10,30,$targetWidth,$origHeight,0x0014)) 'Window width request failed'
             Start-Sleep -Milliseconds 750
-            $check=CheckActiveTab $window $keys $top ('CUSTOM_WIDTH_'+$targetWidth) $folder
-            Require $check.Passed 'Custom toolbar no longer owns its reserved row'
+            $record.ActiveWidth=$targetWidth
+            ActivateTestExplorer $top -CaptionClick
+            $check=CheckActiveTab $window $null $top ('CUSTOM_WIDTH_'+$targetWidth) $folder -SingleWindow
+            Require ($check.Passed -and $check.VisibleHosts -eq 1) 'Custom toolbar no longer owns its reserved row in the test window'
             $toolbar=[IntPtr][long]$check.Toolbar
             $count=[BandProbe]::ToolbarQuery($toolbar,0x418,0)
             Require ($count -eq 12) 'Custom toolbar button count changed'
@@ -850,12 +871,17 @@ function TestCustomToolbarWidth($shell,[string]$settings) {
                 Require ([BandProbe]::FindPopupMenu($toolbar) -eq [IntPtr]::Zero) 'The menu stayed open after selection'
                 for($attempt=0;$attempt -lt 10;$attempt++){
                     Start-Sleep -Milliseconds 500
-                    $attemptRecord.Actual=ReadActiveTabPath $keys $top
+                    $attemptRecord.Actual=[string]$window.Document.Folder.Self.Path
                     if($attemptRecord.Actual -eq $expected){break}
                 }
                 $sample.Overflow=$attemptRecord
                 Require ($attemptRecord.Actual -eq $expected) 'The first clipped command did not navigate to its target'
-                SetActiveTabPath $keys $top $folder
+                $window.Navigate2($folder)
+                for($attempt=0;$attempt -lt 20;$attempt++){
+                    if([string]$window.Document.Folder.Self.Path -eq $folder){break}
+                    Start-Sleep -Milliseconds 250
+                }
+                Require ([string]$window.Document.Folder.Self.Path -eq $folder) 'Could not return to the test folder'
             }
             $record.Checks+=@($sample)
             Publish ('CUSTOM_WIDTH_'+$targetWidth)
