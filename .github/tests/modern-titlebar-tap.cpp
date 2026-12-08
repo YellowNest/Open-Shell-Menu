@@ -40,6 +40,7 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
 {
     ComPtr<IUnknown> site;
     ComPtr<IVisualTreeService> service;
+    IStream* workerStream=nullptr; // transferred to worker after successful thread creation
     std::unique_ptr<VisibilityTransaction> transaction;
     std::atomic<bool> foreignThread{false};
     std::atomic<unsigned> namedAdds{0}, matchingAdds{0}, foreignAdds{0};
@@ -80,9 +81,21 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
         self.Attach(static_cast<Tap*>(context)); // reference transferred by SetSite
         const HRESULT init=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
         HRESULT hr=init;
+        ComPtr<IVisualTreeService> workerService;
         if (SUCCEEDED(init))
-            hr=self->service->AdviseVisualTreeChange(self.Get());
-        PostMessageW(self->window,ReadyMessage,static_cast<WPARAM>(hr),0);
+        {
+            IStream* stream=self->workerStream;
+            self->workerStream=nullptr;
+            hr=CoGetInterfaceAndReleaseStream(stream,IID_PPV_ARGS(workerService.GetAddressOf()));
+            Log("WORKER_UNMARSHAL",hr);
+            if (SUCCEEDED(hr))
+                hr=workerService->AdviseVisualTreeChange(self.Get());
+        }
+        if (!PostMessageW(self->window,ReadyMessage,static_cast<WPARAM>(hr),0))
+        {
+            Log("READY_POST_FAILED",HRESULT_FROM_WIN32(GetLastError()));
+            SetEvent(self->stop);
+        }
         if (SUCCEEDED(hr))
         {
             if (WaitForSingleObject(self->stop,45000)!=WAIT_OBJECT_0)
@@ -90,10 +103,12 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
                 Log("WORKER_TIMEOUT",HRESULT_FROM_WIN32(ERROR_TIMEOUT));
                 hr=HRESULT_FROM_WIN32(ERROR_TIMEOUT);
             }
-            const HRESULT unadvise=self->service->UnadviseVisualTreeChange(self.Get());
+            const HRESULT unadvise=workerService->UnadviseVisualTreeChange(self.Get());
             if (FAILED(unadvise) || SUCCEEDED(hr)) hr=unadvise;
         }
-        PostMessageW(self->window,FinishedMessage,static_cast<WPARAM>(hr),0);
+        workerService.Reset();
+        if (!PostMessageW(self->window,FinishedMessage,static_cast<WPARAM>(hr),0))
+            Log("FINISHED_POST_FAILED",HRESULT_FROM_WIN32(GetLastError()));
         if (SUCCEEDED(init)) CoUninitialize();
         return 0;
     }
@@ -134,6 +149,8 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
                 Log("CANDIDATE_REMOVED",removed?S_FALSE:S_OK);
                 Fail("TARGET_NOT_UNIQUE_ON_OWNER",E_UNEXPECTED); return;
             }
+            Log("READ_ONLY_OWNER_CANDIDATE",S_OK);
+            Fail("READ_ONLY_PROBE_COMPLETE",E_ABORT); return;
             // Arm the recovery timer before making any change.
             if (!SetTimer(window,1,15000,nullptr))
             { Fail("RESTORE_TIMER_FAILED",E_FAIL); return; }
@@ -173,6 +190,12 @@ class Tap final : public RuntimeClass<RuntimeClassFlags<ClassicCom>,
         }
         Log(phase==Phase::Restored && SUCCEEDED(hr) ? "DONE" : "FAILED",
             FAILED(hr)?hr:(phase==Phase::Restored?S_OK:E_FAIL));
+        // If COM initialization failed, the owner must release the marshal packet.
+        if (workerStream)
+        {
+            Log("MARSHAL_CLEANUP",CoReleaseMarshalData(workerStream));
+            workerStream->Release(); workerStream=nullptr;
+        }
         // Worker is done using the service. Keep the module loaded for this
         // disposable process; XAML diagnostics has no session teardown API.
         if (SUCCEEDED(hr)) { service.Reset(); site.Reset(); }
@@ -211,11 +234,16 @@ public:
         if (!RegisterClassW(&cls)) return HRESULT_FROM_WIN32(GetLastError());
         window=CreateWindowExW(0,WindowClass,L"",0,0,0,0,0,HWND_MESSAGE,nullptr,module,this);
         if (!window) return HRESULT_FROM_WIN32(GetLastError());
+        hr=CoMarshalInterThreadInterfaceInStream(__uuidof(IVisualTreeService),service.Get(),&workerStream);
+        Log("OWNER_MARSHAL",hr);
+        if (FAILED(hr)) { DestroyWindow(window); window=nullptr; return hr; }
         AddRef();
         HANDLE thread=CreateThread(nullptr,0,Worker,this,0,nullptr);
         if (!thread)
         {
             hr=HRESULT_FROM_WIN32(GetLastError());
+            Log("MARSHAL_CLEANUP",CoReleaseMarshalData(workerStream));
+            workerStream->Release(); workerStream=nullptr;
             Release(); DestroyWindow(window); window=nullptr;
             return hr;
         }
