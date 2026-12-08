@@ -1,0 +1,193 @@
+name: KB5135566 Classic Explorer regression (26H2)
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - research/modern-explorer-titlebar
+    paths:
+      - '.github/workflows/issue2365-december-regression.yml'
+      - '.github/tests/issue2365-december-upgrade.ps1'
+
+jobs:
+  native-win11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v5
+        with:
+          name: issue2365-resize-repaint-setup
+          run-id: 46825579849
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/issue2365-target-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/issue2365-december-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
+          git show 167a4e5bacda4797ab0f7e5a9d1f058aaf95b808:.github/tests/issue2365-production-guest.ps1 > "$ROOT/oem/issue2365-guest.ps1"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          echo '5de6e7731fef481f496260d5d0a7fa11d135cc39b2ad43c31f354f26086e1b96' > "$ROOT/shared/installer.sha256"
+          (cd "$ROOT/shared"; echo "$(cat installer.sha256)  setup.exe" | sha256sum -c)
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-target-upgrade.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - name: Download verified 26H2 media and servicing packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          curl --fail --location --retry 3 --output "$ROOT/26h2.iso" 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso'
+          echo "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38  $ROOT/26h2.iso" | sha256sum -c
+          mkdir -p "$ROOT/shared/packages"
+          cd "$ROOT/shared/packages"
+          curl --fail --location --retry 4 --output windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu'
+          curl --fail --location --retry 4 --output windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/1b9e8131-8078-4e85-9ddd-0610a6441e33/public/windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu'
+          sha1sum -c <<'HASHES'
+          953449672073f8fb99badb4cc6d5d7849b9c83e8  windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu
+          ed1098ec42ade595190d4af1134f9ea60cd242ca  windows11.0-KB5132057-x64_ed1098ec42ade595190d4af1134f9ea60cd242ca.msu
+          HASHES
+          touch ready.txt
+      - name: Run KB5135566 Explorer regression
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          df -h "$ROOT"
+          free -h
+          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+          sudo docker pull "$image"
+          PASS="$(openssl rand -hex 16)"
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -e QMP=/storage/issue2365-boot-qmp.sock \
+            -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            "$image"
+          for i in $(seq 1 400); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            # Preserve pre-guest boot evidence without sending input or modifying VM state.
+            case "$i" in
+              8|24|48|96|192|320)
+                if ! test -e "$ROOT/shared/issue2365-upgrade.json" && ! test -e "$ROOT/shared/issue2365-report.json"; then
+                  if sudo test -S "$ROOT/storage/issue2365-boot-qmp.sock"; then
+                    sudo timeout 15s python3 - "$ROOT/storage/issue2365-boot-qmp.sock" "$i" <<'QMP' || echo "BOOT_QMP_CAPTURE_FAILED=$i"
+          import json, socket, sys
+          sock_path, poll = sys.argv[1:]
+          with socket.socket(socket.AF_UNIX) as sock:
+              sock.settimeout(8)
+              sock.connect(sock_path)
+              with sock.makefile('rwb') as stream:
+                  def receive():
+                      line = stream.readline()
+                      if not line:
+                          raise RuntimeError('QMP disconnected')
+                      return json.loads(line)
+                  def command(name, arguments=None):
+                      request = {'execute': name, 'id': name}
+                      if arguments is not None:
+                          request['arguments'] = arguments
+                      stream.write((json.dumps(request) + '\n').encode())
+                      stream.flush()
+                      while True:
+                          response = receive()
+                          if response.get('id') == name:
+                              if 'error' in response:
+                                  raise RuntimeError(response['error'])
+                              return response['return']
+                  assert 'QMP' in receive()
+                  command('qmp_capabilities')
+                  print('BOOT_QMP_STATUS', poll, command('query-status'))
+                  command('screendump', {'filename': '/storage/issue2365-boot-' + poll + '.ppm'})
+          QMP
+                    if sudo test -s "$ROOT/storage/issue2365-boot-$i.ppm"; then
+                      sudo cp "$ROOT/storage/issue2365-boot-$i.ppm" "$ROOT/evidence/"
+                      sudo chmod a+r "$ROOT/evidence/issue2365-boot-$i.ppm"
+                    fi
+                  else
+                    echo "BOOT_QMP_SOCKET_UNAVAILABLE=$i"
+                  fi
+                  sudo du -h "$ROOT/storage" || true
+                fi
+                ;;
+            esac
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
+              ls -lah "$ROOT/shared"
+              df -h "$ROOT"
+              sudo docker stats --no-stream issue2365-win11 || true
+              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
+              if test -f "$ROOT/shared/issue2365-report.json"; then
+                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
+              fi
+            fi
+            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
+              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
+              sudo docker inspect -f '{{json .State}}' issue2365-win11
+              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
+              exit 3
+            fi
+            sleep 15
+          done
+          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          assert r.get('Terminal') is True,r
+          assert r['OS']['Build']==26300 and r['OS']['UBR']==10248,r
+          assert r.get('Stage')=='PROBE_COMPLETE',r
+          assert r.get('InstallerSHA256')=='5de6e7731fef481f496260d5d0a7fa11d135cc39b2ad43c31f354f26086e1b96',r
+          assert r.get('RegisteredBHO') and r.get('RegisteredBand'),r
+          assert r.get('VisibleBands',0)>0 and r.get('VisibleSeparateLayouts',0)>0,r
+          assert r.get('CrashQueryStatus')=='COMPLETE' and not r.get('CrashEvents'),r
+          print('DECEMBER_TOOLBAR_REGRESSION_COMPLETE',r['OS'],r['VisibleBands'])
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/installer.sha256" "$ROOT/shared/source.sha" "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"resize-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"custom-width-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
+          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: issue2365-december-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
