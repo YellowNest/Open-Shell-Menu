@@ -1,4 +1,4 @@
-name: Issue 2365 OldExplorer reproduction (26H2 10248)
+name: Issue 2365 OldExplorer candidate validation (26H2 10248)
 
 permissions:
   contents: read
@@ -12,6 +12,7 @@ on:
       - '.github/workflows/issue2365-oldexplorer-repro.yml'
       - '.github/tests/issue2365-production-guest.ps1'
       - '.github/tests/issue2365-target-upgrade.ps1'
+      - 'Src/ClassicExplorer/ExplorerBHO.cpp'
   workflow_dispatch:
 
 jobs:
@@ -191,14 +192,19 @@ jobs:
           for label, snap in snaps.items():
               print('SNAPSHOT',label,'toolbar_count',len(bars(snap)),'modules',snap['ClassicExplorerModules'])
               print('WINDOW_TREE',snap['Children'])
-          assert len(bars(snaps['standard: explicit']))==1,'Standard control failed'
-          legacy=snaps['legacy: explicit']
-          assert 'ClassicExplorer64.dll' in legacy['ClassicExplorerModules'],'Legacy BHO/DLL not observed; activation path needs investigation'
-          if not bars(legacy):
-              print('LEGACY_TOOLBAR_MISSING_REPRODUCED')
-          else:
-              print('LEGACY_TOOLBAR_PRESENT_WITHOUT_EXPLORERPATCHER')
-          print('REPRODUCTION_EVIDENCE_COLLECTED (ExplorerPatcher not installed)')
+          for label in ('standard: automatic','standard: explicit','legacy: automatic','legacy: explicit'):
+              snap=snaps[label]
+              assert len(bars(snap))==1, (label,'expected exactly one toolbar')
+              assert len(snap['BandWindows'])==1,(label,'unexpected band count')
+              assert len(snap['AlternateLayout'])==1,(label,'unexpected layout count')
+              layout=snap['AlternateLayout'][0]
+              assert layout['FitsHost'] and layout['SeparateFromContent'],(label,layout)
+          for label in ('legacy: automatic','legacy: explicit'):
+              classes={x['Class'] for x in snaps[label]['Children']}
+              assert {'ReBarWindow32','UIRibbonCommandBarDock','ShellTabWindowClass'}<=classes,(label,'legacy layout not reproduced')
+          assert len(r['NavigationTests'])==2 and all(t['Passed'] and t['InputMode']=='MOUSE' and t['After']=='C:\\' for t in r['NavigationTests']),r['NavigationTests']
+          assert len(r['ResizeTests'])==2 and all(t['Passed'] for t in r['ResizeTests']),r['ResizeTests']
+          print('STANDARD_AND_LEGACY_LAYOUT_NAVIGATION_RESIZE_PASS (without ExplorerPatcher)')
           PY
       - name: Collect evidence
         if: always()

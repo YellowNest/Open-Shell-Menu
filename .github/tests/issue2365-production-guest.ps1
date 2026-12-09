@@ -976,6 +976,8 @@ public static class BandProbe {
     }catch{$state.StandardExplicit=$false;$state.StandardError=$_.Exception.Message}
     Start-Sleep -Seconds 3
     Snapshot $standard 'standard: explicit'
+    TestResize $standard $folder
+    TestUpButton $standard $folder
     $standardHwnd=[IntPtr][long]$standard.HWND
     $standard.Quit()
     for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($standardHwnd);$i++){Start-Sleep -Milliseconds 250}
@@ -1025,6 +1027,8 @@ public static class BandProbe {
     }catch{$state.LegacyExplicit=$false;$state.LegacyError=$_.Exception.Message}
     Start-Sleep -Seconds 3
     Snapshot $legacy 'legacy: explicit'
+    TestResize $legacy $folder
+    TestUpButton $legacy $folder
     $legacy.Quit()
     for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($legacyHwnd);$i++){Start-Sleep -Milliseconds 250}
     Require (-not [BandProbe]::IsWindow($legacyHwnd)) 'Legacy window failed to close'
