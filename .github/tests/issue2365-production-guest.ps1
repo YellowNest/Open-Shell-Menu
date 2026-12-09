@@ -354,8 +354,10 @@ function CheckDivider($sample,[string]$label) {
         }
         $dark=[Drawing.Color]::FromArgb(58,58,58).ToArgb()
         $light=[Drawing.SystemColors]::ControlDark.ToArgb()
-        Require (@($pixels|Select-Object -Unique).Count -eq 1 -and $pixels[0] -in @($dark,$light)) 'Divider: expected uniform themed border pixels'
+        Require (@($pixels|Select-Object -Unique).Count -eq 1 -and $pixels[0] -eq $dark) 'Divider: expected dark-theme #3A3A3A border pixels'
         Require (@($above|Where-Object {$_ -ne $pixels[0]}).Count -gt 0) 'Divider: no contrast from toolbar background'
+        $darkBackground=[Drawing.Color]::FromArgb(25,25,25).ToArgb()
+        Require (@($above|Where-Object {$_ -eq $darkBackground}).Count -gt 0) 'Divider: toolbar did not render dark background'
         $state.DividerTests+=@{Label=$label;Passed=$true;Pixel=$pixels[0];Above=$above;Width=$width;Height=1}
     }finally{$g.Dispose();$bmp.Dispose()}
 }
@@ -1151,6 +1153,16 @@ public static class BandProbe {
     # Hold the command UI at the Windows default; OldExplorer supplies the legacy layout.
     New-ItemProperty $epKey -Name FileExplorerCommandUI -PropertyType DWord -Value 0 -Force|Out-Null
     $state.ExplorerPatcherCommandUI=0
+    # Establish the application theme before creating the Explorer process.
+    # This is a throwaway VM, not the reporter's personal settings.
+    $personalize='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    New-Item $personalize -Force|Out-Null
+    New-ItemProperty $personalize -Name AppsUseLightTheme -PropertyType DWord -Value 0 -Force|Out-Null
+    New-ItemProperty $personalize -Name SystemUsesLightTheme -PropertyType DWord -Value 0 -Force|Out-Null
+    $state.Theme='DARK'
+    $state.AppsUseLightTheme=(Get-ItemProperty $personalize).AppsUseLightTheme
+    Require ($state.AppsUseLightTheme -eq 0) 'Could not set dark application theme'
+    Publish 'DARK_THEME_CONFIGURED'
     Publish 'RESTARTING_EXPLORER'
     $sessionId=(Get-Process -Id $PID).SessionId
     Get-Process explorer -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $sessionId} | Stop-Process -Force

@@ -1,4 +1,4 @@
-name: Issue 2365 alternate toolbar divider regression
+name: Issue 2365 dark theme divider and legacy regression
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-divider
+      - research/issue-2365-dark-divider
     paths:
       - '.github/workflows/issue2365-oldexplorer-repro.yml'
       - '.github/tests/issue2365-production-guest.ps1'
@@ -245,7 +245,9 @@ jobs:
           print('ORIGINAL_OLDEXPLORER_AND_EXPLORERPATCHER_METADATA_WRITE_PASS')
           dividers=r.get('DividerTests',[])
           print('DIVIDER_PIXEL_RESULTS',dividers)
-          assert len(dividers)==6 and all(x['Passed'] and x['Height']==1 for x in dividers),dividers
+          assert r.get('Theme')=='DARK' and r.get('AppsUseLightTheme')==0
+          assert len(dividers)==6 and all(x['Passed'] and x['Height']==1 and x['Pixel']==-12961222 for x in dividers),dividers
+          print('DARK_THEME_DIVIDER_PIXEL_REGRESSION_PASS')
           PY
       - name: Collect evidence
         if: always()
