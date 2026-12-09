@@ -109,16 +109,35 @@ jobs:
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
-          curl --fail --location --retry 3 --output "$ROOT/26h2.iso" 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso'
-          echo "bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38  $ROOT/26h2.iso" | sha256sum -c
+          # curl's default retry policy excludes partial transfers (exit 18).
+          # Use bounded fresh attempts, and publish only verified files.
+          download_verified() {
+            local url="$1" target="$2" algorithm="$3" digest="$4"
+            local attempt actual
+            for attempt in 1 2 3 4 5; do
+              rm -f "$target.part"
+              echo "Download attempt $attempt: $(basename "$target")"
+              if curl --fail --location --silent --show-error --connect-timeout 30 \
+                --max-time 1200 --speed-limit 1024 --speed-time 90 \
+                --output "$target.part" "$url"; then
+                actual="$("${algorithm}sum" "$target.part" | cut -d ' ' -f1)"
+                if [[ "$actual" == "$digest" ]]; then
+                  mv "$target.part" "$target"
+                  return 0
+                fi
+                echo "Checksum mismatch for $(basename "$target"): $actual" >&2
+              fi
+              rm -f "$target.part"
+              if (( attempt < 5 )); then sleep "$((attempt * 10))"; fi
+            done
+            echo "Unable to download verified $(basename "$target")" >&2
+            return 1
+          }
+          download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
           mkdir -p "$ROOT/shared/packages"
           cd "$ROOT/shared/packages"
-          curl --fail --location --retry 4 --output windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu'
-          curl --fail --location --retry 4 --output windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/bc04a60a-d5af-48ed-92e6-6b6192fa7869/public/windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu'
-          sha1sum -c <<'HASHES'
-          953449672073f8fb99badb4cc6d5d7849b9c83e8  windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu
-          3252a3d27b5f97cc344b68f79473bc2e82cac65d  windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu
-          HASHES
+          download_verified 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu' windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu sha1 953449672073f8fb99badb4cc6d5d7849b9c83e8
+          download_verified 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/bc04a60a-d5af-48ed-92e6-6b6192fa7869/public/windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu' windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu sha1 3252a3d27b5f97cc344b68f79473bc2e82cac65d
           touch ready.txt
       - name: Run Explorer activation probe
         shell: bash
