@@ -1,4 +1,4 @@
-name: Issue 2365 OldExplorer candidate validation (26H2 10248)
+name: Issue 2365 ExplorerPatcher compatibility (26H2 10248)
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-oldexplorer
+      - research/issue-2365-explorerpatcher
     paths:
       - '.github/workflows/issue2365-oldexplorer-repro.yml'
       - '.github/tests/issue2365-production-guest.ps1'
@@ -120,6 +120,8 @@ jobs:
           3252a3d27b5f97cc344b68f79473bc2e82cac65d  windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu
           HASHES
           touch ready.txt
+          curl --fail --location --retry 3 --output "$ROOT/shared/ep_setup.exe" 'https://github.com/valinet/ExplorerPatcher/releases/download/26100.9711.71.3/ep_setup.exe'
+          echo "25de01dfb87fb98f7b41ed64e079db9d5e827f57032a307375182bbc5c6e03cc  $ROOT/shared/ep_setup.exe" | sha256sum -c
       - name: Run Explorer activation probe
         shell: bash
         run: |
@@ -204,7 +206,11 @@ jobs:
               assert {'ReBarWindow32','UIRibbonCommandBarDock','ShellTabWindowClass'}<=classes,(label,'legacy layout not reproduced')
           assert len(r['NavigationTests'])==2 and all(t['Passed'] and t['InputMode']=='MOUSE' and t['After']=='C:\\' for t in r['NavigationTests']),r['NavigationTests']
           assert len(r['ResizeTests'])==2 and all(t['Passed'] for t in r['ResizeTests']),r['ResizeTests']
-          print('STANDARD_AND_LEGACY_LAYOUT_NAVIGATION_RESIZE_PASS (without ExplorerPatcher)')
+          assert r.get('ExplorerPatcherSHA256')=='25de01dfb87fb98f7b41ed64e079db9d5e827f57032a307375182bbc5c6e03cc'
+          assert r.get('ExplorerPatcherExit')==0 and r.get('ExplorerPatcherCommandUI')==0
+          for label in ('standard: automatic','legacy: automatic'):
+              assert snaps[label].get('ExplorerPatcherModules'),(label,'ExplorerPatcher not confirmed loaded in Explorer')
+          print('STANDARD_AND_LEGACY_LAYOUT_NAVIGATION_RESIZE_PASS_WITH_EXPLORERPATCHER')
           PY
       - name: Collect evidence
         if: always()

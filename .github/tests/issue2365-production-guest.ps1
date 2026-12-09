@@ -52,6 +52,8 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     [void][BandProbe]::GetWindowThreadProcessId($h,[ref]$procId)
     $moduleNames=@()
     $moduleError=$null
+    $epModules=@()
+    try{$epModules=@((Get-Process -Id $procId).Modules | Where-Object {$_.FileName -eq (Join-Path $env:WINDIR 'dxgi.dll') -or $_.FileName -like ((Join-Path $env:ProgramFiles 'ExplorerPatcher')+'\*')}|ForEach-Object {$_.ModuleName})}catch{}
     try {$moduleNames=@((Get-Process -Id $procId).Modules|Where-Object {$_.ModuleName -like '*ClassicExplorer*'}|ForEach-Object ModuleName)}
     catch {$moduleError=$_.Exception.Message}
     $list=@($children.ToArray())
@@ -74,7 +76,7 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
         $separate=($null -ne $view -and $toolbar.Bottom -le $view.Top -and $view.Right -gt $view.Left -and $view.Bottom -gt $view.Top)
         $layout+=@{Toolbar=$toolbar;Host=$hostWindow;View=$view;FitsHost=$fits;SeparateFromContent=$separate}
     }
-    $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ExplorerPatcherModules=$epModules;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
@@ -955,6 +957,24 @@ public static class BandProbe {
     New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value $testItems -Force|Out-Null
     $state.TestToolbarItems=@($testItems)
     $since=Get-Date
+    Publish 'INSTALLING_EXPLORERPATCHER'
+    $epSource=Join-Path $source 'ep_setup.exe'
+    Require (Test-Path $epSource) 'ExplorerPatcher installer missing'
+    Copy-Item $epSource C:\OEM\ep_setup.exe -Force
+    $state.ExplorerPatcherSHA256=(Get-FileHash C:\OEM\ep_setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    Require ($state.ExplorerPatcherSHA256 -eq '25de01dfb87fb98f7b41ed64e079db9d5e827f57032a307375182bbc5c6e03cc') 'ExplorerPatcher hash mismatch'
+    # Clean throwaway VM only. Do not change Defender or other protection settings.
+    $ep=Start-Process C:\OEM\ep_setup.exe -PassThru
+    Require ($ep.WaitForExit(300000)) 'ExplorerPatcher setup did not complete'
+    $state.ExplorerPatcherExit=$ep.ExitCode
+    Require ($ep.ExitCode -eq 0) 'ExplorerPatcher installation failed'
+    Require (Test-Path (Join-Path $env:ProgramFiles 'ExplorerPatcher\ep_gui.dll')) 'ExplorerPatcher files absent'
+    $state.ExplorerPatcherVersion=(Get-Item (Join-Path $env:ProgramFiles 'ExplorerPatcher\ep_gui.dll')).VersionInfo.FileVersion
+    $epKey='HKCU:\Software\ExplorerPatcher'
+    New-Item $epKey -Force|Out-Null
+    # Hold the command UI at the Windows default; OldExplorer supplies the legacy layout.
+    New-ItemProperty $epKey -Name FileExplorerCommandUI -PropertyType DWord -Value 0 -Force|Out-Null
+    $state.ExplorerPatcherCommandUI=0
     Publish 'RESTARTING_EXPLORER'
     $sessionId=(Get-Process -Id $PID).SessionId
     Get-Process explorer -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $sessionId} | Stop-Process -Force
