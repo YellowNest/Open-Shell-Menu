@@ -105,6 +105,125 @@ function ActivateTestExplorer([IntPtr]$top) {
         $state.ActivationTests+=@($record)
     }
 }
+# Use a generated JPEG and the actual Explorer Details pane. A successful
+# property write through a separate API would not establish UI compatibility.
+function TestLegacyDetailsPane($window,$shell) {
+    $record=[ordered]@{Passed=$false;Stage='SETUP';Elements=@();After=$null}
+    try {
+        Add-Type -AssemblyName System.Drawing
+        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationTypes
+        $dir='C:\OEM\Issue2365Metadata'
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $file=Join-Path $dir 'metadata-probe.jpg'
+        $bitmap=New-Object Drawing.Bitmap 64,64
+        try{$bitmap.Save($file,[Drawing.Imaging.ImageFormat]::Jpeg)}finally{$bitmap.Dispose()}
+        $top=[IntPtr][long]$window.HWND
+        $window.Navigate($dir)
+        for($i=0;$i -lt 40;$i++){
+            Start-Sleep -Milliseconds 250
+            if([string]$window.Document.Folder.Self.Path -eq $dir){break}
+        }
+        Require ([string]$window.Document.Folder.Self.Path -eq $dir) 'Metadata folder navigation failed'
+        Require ([IntPtr][long]$window.HWND -eq $top) 'Legacy window changed'
+        [void][BandProbe]::ShowWindow($top,3)
+        ActivateTestExplorer $top
+        $item=$window.Document.Folder.ParseName('metadata-probe.jpg')
+        Require ($null -ne $item) 'Fixture absent in Explorer'
+        $record.Before=[string]$item.ExtendedProperty('System.Title')
+        Require ([string]::IsNullOrEmpty($record.Before)) 'Fixture title not blank'
+        $window.Document.SelectItem($item,29)
+        $keys=New-Object -ComObject WScript.Shell
+        $record.Stage='OPEN_DETAILS'
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer not foreground'
+        $keys.SendKeys('%+p')
+        Start-Sleep -Seconds 3
+        $root=[Windows.Automation.AutomationElement]::FromHandle($top)
+        $condition=[Windows.Automation.Condition]::TrueCondition
+        $scope=[Windows.Automation.TreeScope]::Descendants
+        $elements=$root.FindAll($scope,$condition)
+        $candidates=@()
+        foreach($element in $elements){
+            try{
+                $c=$element.Current
+                if($c.IsOffscreen){continue}
+                $record.Elements+=@{Name=$c.Name;Type=$c.ControlType.ProgrammaticName;Class=$c.ClassName;Id=$c.AutomationId}
+                if($c.Name -match '^(Title)(:|$)' -and $c.IsEnabled -and -not $c.BoundingRectangle.IsEmpty){
+                    $candidates+=@($element)
+                }
+            }catch{}
+        }
+        $record.Stage='LOCATE_TITLE'
+        Require ($candidates.Count -gt 0) 'No visible Title field in the Details pane'
+        $edit=$null
+        foreach($candidate in $candidates){
+            $pattern=$null
+            if($candidate.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and -not $pattern.Current.IsReadOnly){
+                $edit=$candidate;break
+            }
+        }
+        if($null -eq $edit){
+            # Activate a uniquely identified title field, never an arbitrary edit control.
+            Require ($candidates.Count -eq 1) 'Ambiguous Title field'
+            $point=$candidates[0].GetClickablePoint()
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground'
+            $hit=[BandProbe]::Hit([int]$point.X,[int]$point.Y)
+            Require ([BandProbe]::GetAncestor($hit,2) -eq $top) 'Title point belongs to another window'
+            [void][BandProbe]::SetCursorPos([int]$point.X,[int]$point.Y)
+            [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+            [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 500
+            $edit=[Windows.Automation.AutomationElement]::FocusedElement
+            Require ($edit.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) 'Title click did not focus an edit control'
+        }
+        $pattern=$null
+        Require ($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and -not $pattern.Current.IsReadOnly) 'Title field not editable'
+        $record.Stage='EDIT_TITLE'
+        $value='OpenShell Metadata Regression'
+        $record.Expected=$value
+        $pattern.SetValue($value)
+        Start-Sleep -Milliseconds 500
+        $buttons=@($root.FindAll($scope,$condition)|Where-Object {try{$_.Current.Name -eq 'Save' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen}catch{$false}})
+        if($buttons.Count -eq 1){
+            $invoke=$null
+            Require ($buttons[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) 'Save button not invokable'
+            $invoke.Invoke()
+        }else{
+            Require ($buttons.Count -eq 0) 'Ambiguous Save buttons'
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before commit'
+            $edit.SetFocus()
+            $keys.SendKeys('{ENTER}')
+        }
+        $record.Stage='VERIFY_DISK_PROPERTY'
+        for($i=0;$i -lt 20;$i++){
+            Start-Sleep -Milliseconds 500
+            $fresh=$shell.NameSpace($dir).ParseName('metadata-probe.jpg')
+            $record.After=[string]$fresh.ExtendedProperty('System.Title')
+            if($record.After -eq $value){break}
+        }
+        Require ($record.After -eq $value) 'Edited Title was not persisted'
+        Snapshot $window 'legacy: metadata edited' $true
+        $layout=@($state.ResizeSnapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent -and $_.Toolbar.Visible})
+        Require ($layout.Count -eq 1) 'Toolbar layout lost during metadata editing'
+        $record.Passed=$true
+        $record.Stage='COMPLETE'
+    }catch{$record.Error=$_.Exception.Message}
+    finally {
+        try {
+            $r=New-Object 'BandProbe+Rect'
+            if([BandProbe]::GetWindowRect([IntPtr][long]$window.HWND,[ref]$r)){
+                $img=New-Object Drawing.Bitmap ($r.Right-$r.Left),($r.Bottom-$r.Top)
+                $g=[Drawing.Graphics]::FromImage($img)
+                try{
+                    $g.CopyFromScreen($r.Left,$r.Top,0,0,$img.Size)
+                    foreach($share in $roots){try{$img.Save(($share+'metadata-pane.png'),[Drawing.Imaging.ImageFormat]::Png);break}catch{}}
+                }finally{$g.Dispose();$img.Dispose()}
+            }
+        }catch{}
+    }
+    $state.MetadataTest=$record
+    Publish 'METADATA_TEST_RECORDED'
+}
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
     $raised=$false
@@ -1029,6 +1148,7 @@ public static class BandProbe {
     Snapshot $legacy 'legacy: explicit'
     TestResize $legacy $folder
     TestUpButton $legacy $folder
+    TestLegacyDetailsPane $legacy $shell
     $legacy.Quit()
     for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($legacyHwnd);$i++){Start-Sleep -Milliseconds 250}
     Require (-not [BandProbe]::IsWindow($legacyHwnd)) 'Legacy window failed to close'

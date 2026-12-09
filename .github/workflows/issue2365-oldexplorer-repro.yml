@@ -205,6 +205,10 @@ jobs:
           assert len(r['NavigationTests'])==2 and all(t['Passed'] and t['InputMode']=='MOUSE' and t['After']=='C:\\' for t in r['NavigationTests']),r['NavigationTests']
           assert len(r['ResizeTests'])==2 and all(t['Passed'] for t in r['ResizeTests']),r['ResizeTests']
           print('STANDARD_AND_LEGACY_LAYOUT_NAVIGATION_RESIZE_PASS (without ExplorerPatcher)')
+          metadata=r.get('MetadataTest',{})
+          print('METADATA_RESULT',metadata)
+          assert metadata.get('Passed') and metadata.get('After')==metadata.get('Expected')=='OpenShell Metadata Regression',metadata
+          print('LEGACY_DETAILS_PANE_METADATA_WRITE_PASS')
           PY
       - name: Collect evidence
         if: always()
@@ -221,6 +225,7 @@ jobs:
           cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
           cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
           cp "$ROOT/shared/"resize-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"metadata-pane.png "$ROOT/evidence/" 2>/dev/null || true
           df -h "$ROOT" > "$ROOT/evidence/disk.txt"
           sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
       - uses: actions/upload-artifact@v7
