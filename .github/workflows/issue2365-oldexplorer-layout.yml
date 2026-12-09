@@ -1,7 +1,8 @@
 name: Issue 2365 OldExplorer layout collector
 on:
   push:
-    branches: [research/issue-2365-oldexplorer]
+    branches:
+      - research/issue-2365-oldexplorer
   workflow_dispatch:
 permissions:
   contents: read
@@ -9,22 +10,27 @@ jobs:
   smoke:
     runs-on: windows-latest
     timeout-minutes: 10
-    strategy:
-      matrix:
-        shell: [powershell, pwsh]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Compile and execute read-only collector
-        shell: ${{ matrix.shell }}
+      - name: Windows PowerShell collector
+        shell: powershell
         run: |
-          $p = Join-Path $env:RUNNER_TEMP 'layout.json'
+          $p = Join-Path $env:RUNNER_TEMP 'layout-51.json'
+          ./.github/tests/issue2365-oldexplorer-layout.ps1 -Scenario other -OutputPath $p
+          $r = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
+          if ($r.Schema -ne 1 -or $null -eq $r.WindowCount -or $null -eq $r.Windows) { throw 'Invalid report schema' }
+          Write-Host "COLLECTOR_SMOKE_PASS; windows=$($r.WindowCount)"
+      - name: PowerShell 7 collector
+        shell: pwsh
+        run: |
+          $p = Join-Path $env:RUNNER_TEMP 'layout-7.json'
           ./.github/tests/issue2365-oldexplorer-layout.ps1 -Scenario other -OutputPath $p
           $r = Get-Content -LiteralPath $p -Raw | ConvertFrom-Json
           if ($r.Schema -ne 1 -or $null -eq $r.WindowCount -or $null -eq $r.Windows) { throw 'Invalid report schema' }
           Write-Host "COLLECTOR_SMOKE_PASS; windows=$($r.WindowCount)"
       - uses: actions/upload-artifact@v4
         with:
-          name: layout-smoke-${{ matrix.shell }}
-          path: ${{ runner.temp }}/layout.json
+          name: layout-smoke
+          path: ${{ runner.temp }}/layout-*.json
