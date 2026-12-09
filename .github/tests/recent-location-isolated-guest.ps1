@@ -365,7 +365,28 @@ public static class RecentMenuNative {
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
     delegate bool EnumProc(IntPtr hwnd,IntPtr data);
     public class Item {
-        public long Hwnd; public string Name; public int X,Y,Width,Height;
+        public long Hwnd; public string Name; public int Child,X,Y,Width,Height;
+    }
+    public static bool Act(Item item,bool context) {
+        IntPtr hwnd=new IntPtr(item.Hwnd);
+        if(!IsWindowVisible(hwnd)) return false;
+        IAccessible acc=null;
+        try {
+            Guid iid=new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+            if(AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc)!=0 || acc==null) return false;
+            if(acc.get_accName(item.Child)!=item.Name) return false;
+            if((Convert.ToInt32(acc.get_accState(item.Child))&0x18000)!=0) return false;
+            if(context) {
+                // Select the real menu child; WM_CONTEXTMENU with -1 is the
+                // documented keyboard context-menu route in CMenuContainer.
+                acc.accSelect(1,item.Child);
+                if(!IsWindowVisible(hwnd)) return false;
+                return PostMessage(hwnd,0x007B,hwnd,new IntPtr(-1));
+            }
+            acc.accDoDefaultAction(item.Child);
+            return true;
+        } catch { return false; }
+        finally { if(acc!=null && Marshal.IsComObject(acc)) Marshal.ReleaseComObject(acc); }
     }
     public static Item[] Items(string cls) {
         var items=new List<Item>();
@@ -383,7 +404,7 @@ public static class RecentMenuNative {
                         int state=Convert.ToInt32(acc.get_accState(i));
                         if(String.IsNullOrEmpty(label)||(state&0x18000)!=0) continue;
                         int x,y,w,h; acc.accLocation(out x,out y,out w,out h,i);
-                        if(w>0&&h>0) items.Add(new Item{Hwnd=hwnd.ToInt64(),Name=label,X=x,Y=y,Width=w,Height=h});
+                        if(w>0&&h>0) items.Add(new Item{Hwnd=hwnd.ToInt64(),Name=label,Child=i,X=x,Y=y,Width=w,Height=h});
                     } catch {}
                 }
             } catch {} finally { if(acc!=null && Marshal.IsComObject(acc)) Marshal.ReleaseComObject(acc); }
@@ -412,6 +433,7 @@ public static class RecentMenuNative {
                 }
                 Require ($remaining.Count -eq 0) 'First-run settings dialog did not close'
                 $record.SetupDialogHandled=$true
+                Start-Sleep -Seconds 2
                 Start-Process $exe -ArgumentList '-open'
                 break
             }
@@ -427,7 +449,7 @@ public static class RecentMenuNative {
                 if($className -eq 'OpenShell.CMenuContainer'){
                     foreach($native in [RecentMenuNative]::Items($className)){
                         $seen+=@($native.Name)
-                        if($native.Name.Replace('&','') -in $names){return $native}
+                        if($native.Name.Replace('&','') -in $names -and [RecentMenuNative]::IsWindowVisible([IntPtr]$native.Hwnd)){return $native}
                     }
                 }
                 foreach($window in $root.FindAll($children,$any)){
@@ -445,7 +467,11 @@ public static class RecentMenuNative {
         function MenuMouse($element,[int]$down,[int]$up){
             if($element -is [RecentMenuNative+Item]){
                 $x=[int]($element.X+$element.Width/2);$y=[int]($element.Y+$element.Height/2)
-                Require ([BandProbe]::Hit($x,$y) -eq [IntPtr]$element.Hwnd) 'Native menu item is occluded'
+                $hit=[BandProbe]::Hit($x,$y)
+                $hitClass=[Text.StringBuilder]::new(256)
+                [void][BandProbe]::GetClassName($hit,$hitClass,256)
+                $record.LastMouseHit=@{Expected=$element.Hwnd;Actual=$hit.ToInt64();Class=$hitClass.ToString();X=$x;Y=$y;Visible=[RecentMenuNative]::IsWindowVisible([IntPtr]$element.Hwnd)}
+                Require ($hit -eq [IntPtr]$element.Hwnd -or [BandProbe]::GetAncestor($hit,2) -eq [IntPtr]$element.Hwnd) 'Native menu item is occluded'
             }else{
                 $r=$element.Current.BoundingRectangle
                 $x=[int]($r.X+$r.Width/2);$y=[int]($r.Y+$r.Height/2)
@@ -457,14 +483,33 @@ public static class RecentMenuNative {
             }
         }
         $record.UIStage='DOCUMENTS_MENU'
-        $documents=FindMenuItem 'Documents' 'OpenShell.CMenuContainer'
-        MenuMouse $documents 0 0
-        Start-Sleep -Seconds 1
-        $record.UIStage='RECENT_ITEM'
-        Publish 'DOCUMENTS_MENU_OPENED'
         $itemName=[IO.Path]::GetFileNameWithoutExtension($link)
-        $item=FindMenuItem @($itemName,($itemName+'.txt')) 'OpenShell.CMenuContainer'
-        MenuMouse $item 8 16
+        $item=$null
+        $record.MenuAttempts=@()
+        # Do not mistake a fading or already closed menu for a live one.
+        # Invoke Documents via its actual IAccessible default action, then
+        # require the independent fixture to be present in the real submenu.
+        for($attempt=0;$attempt -lt 4 -and $null -eq $item;$attempt++){
+            try{
+                if(@([RecentMenuNative]::Items('OpenShell.CMenuContainer')).Count -eq 0){
+                    Start-Process $exe -ArgumentList '-open'
+                }
+                $documents=FindMenuItem 'Documents' 'OpenShell.CMenuContainer'
+                Require ($documents -is [RecentMenuNative+Item]) 'Expected native Documents menu child'
+                $opened=[RecentMenuNative]::Act($documents,$false)
+                $record.MenuAttempts+=@{Attempt=$attempt;DocumentsHwnd=$documents.Hwnd;Child=$documents.Child;Opened=$opened}
+                Require $opened 'Documents accessibility action did not execute'
+                $record.UIStage='RECENT_ITEM'
+                Publish 'DOCUMENTS_ACTION_INVOKED'
+                $item=FindMenuItem @($itemName,($itemName+'.txt')) 'OpenShell.CMenuContainer'
+            }catch{
+                $record.MenuAttempts+=@{Attempt=$attempt;Error=$_.Exception.Message}
+                Start-Sleep -Seconds 1
+            }
+        }
+        Require ($null -ne $item -and $item -is [RecentMenuNative+Item]) 'Recent document menu item unavailable'
+        $record.ContextInput='MSAA_SELECT_AND_KEYBOARD_CONTEXT_MESSAGE'
+        Require ([RecentMenuNative]::Act($item,$true)) 'Recent document context action failed'
         $record.UIStage='CONTEXT_MENU'
         Publish 'RECENT_CONTEXT_MENU_OPENED'
         $location=FindMenuItem @('Open Location','Open file location') '#32768'
