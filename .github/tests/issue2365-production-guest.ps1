@@ -130,6 +130,7 @@ function TestLegacyDetailsPane($window,$shell) {
         ActivateTestExplorer $top
         $item=$window.Document.Folder.ParseName('metadata-probe.jpg')
         Require ($null -ne $item) 'Fixture absent in Explorer'
+        $record.BeforeHash=(Get-FileHash $file -Algorithm SHA256).Hash
         $record.Before=[string]$item.ExtendedProperty('System.Title')
         Require ([string]::IsNullOrEmpty($record.Before)) 'Fixture title not blank'
         $window.Document.SelectItem($item,29)
@@ -171,37 +172,99 @@ function TestLegacyDetailsPane($window,$shell) {
         [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
         [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
         Start-Sleep -Milliseconds 700
-        $record.Focus=@()
-        $saveButtons=@()
-        for($i=0;$i -lt 10;$i++){
-            $saveButtons=@($root.FindAll($scope,$condition)|Where-Object {try{$_.Current.Name -eq 'Save' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen}catch{$false}})
-            if($saveButtons.Count -eq 1){break}
-            Start-Sleep -Milliseconds 200
-        }
-        Require ($saveButtons.Count -eq 1) 'Metadata edit session did not expose a unique Save button'
-        # Click the visible input again. Use keyboard input rather than requiring
-        # ValuePattern support from the legacy DirectUI accessibility provider.
-        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before input'
-        Require ([BandProbe]::GetAncestor([BandProbe]::Hit($x,$y),2) -eq $top) 'Title input point changed'
-        [void][BandProbe]::SetCursorPos($x,$y)
-        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-        Start-Sleep -Milliseconds 300
-        $focused=[Windows.Automation.AutomationElement]::FocusedElement
-        $record.Focus+=@{Name=$focused.Current.Name;Id=$focused.Current.AutomationId;Class=$focused.Current.ClassName;Type=$focused.Current.ControlType.ProgrammaticName;ProcessId=$focused.Current.ProcessId}
-        Require ($focused.Current.ProcessId -eq $target.Current.ProcessId) 'Focus belongs to another process'
-        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground after Title activation'
+        # The previous capture shows the title editor and Save/Cancel on
+        # screen even though DirectUI omits Save from the accessibility tree.
+        # Do not require Save before entering the value.
         $record.Stage='EDIT_TITLE'
         $value='OpenShell Metadata Regression'
         $record.Expected=$value
-        $keys.SendKeys('^a')
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before input'
         $keys.SendKeys($value)
         Start-Sleep -Milliseconds 700
-        $saveButtons=@($root.FindAll($scope,$condition)|Where-Object {try{$_.Current.Name -eq 'Save' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen}catch{$false}})
-        Require ($saveButtons.Count -eq 1) 'Unique Save button unavailable after input'
-        $save=$saveButtons[0].Current.BoundingRectangle
-        $sx=[int]($save.X+$save.Width/2)
-        $sy=[int]($save.Y+$save.Height/2)
+        $record.Stage='LOCATE_SAVE'
+        $freshRoot=[Windows.Automation.AutomationElement]::FromHandle($top)
+        $saveButtons=@()
+        $record.SaveCandidates=@()
+        foreach($element in $freshRoot.FindAll($scope,$condition)){
+            try{
+                $c=$element.Current
+                if($c.Name -ne 'Save'){continue}
+                $record.SaveCandidates+=@{Name=$c.Name;Type=$c.ControlType.ProgrammaticName;Class=$c.ClassName;Id=$c.AutomationId;Enabled=$c.IsEnabled;Offscreen=$c.IsOffscreen;Rect=$c.BoundingRectangle.ToString()}
+                if($c.IsEnabled -and -not $c.IsOffscreen -and -not $c.BoundingRectangle.IsEmpty){$saveButtons+=@($element)}
+            }catch{}
+        }
+        if($saveButtons.Count -eq 1){
+            $save=$saveButtons[0].Current.BoundingRectangle
+            $sx=[int]($save.X+$save.Width/2)
+            $sy=[int]($save.Y+$save.Height/2)
+            $record.SaveMethod='UIA'
+        }else{
+            Require ($saveButtons.Count -eq 0) 'Ambiguous Save controls'
+            # Match the actual Save glyph from the verified 1296x768 guest
+            # capture, not a hard-coded click coordinate. Search only the
+            # area below the title field in the right-hand Details pane.
+            Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+public static class LegacyMetadataSaveProbe {
+    static readonly string[] Mask = {
+        "................................",
+        "................................",
+        "................................",
+        "......###.......................",
+        ".....#..........................",
+        ".....#..........................",
+        ".....#......##..#....#..###.....",
+        "......##......#........#........",
+        "........#...###..#..#..####.....",
+        "...........#..#........#........",
+        "........#..#..#...##...#........",
+        ".....###...####...#.....###.....",
+        "................................",
+        "................................",
+        "................................"
+    };
+    public static Point[] Find(Bitmap image) {
+        bool[,] dark = new bool[image.Height,image.Width];
+        for (int y=0;y<image.Height;y++) for (int x=0;x<image.Width;x++) {
+            Color p=image.GetPixel(x,y);
+            dark[y,x]=Math.Max(p.R,Math.Max(p.G,p.B))<160;
+        }
+        var hits=new System.Collections.Generic.List<Point>();
+        for(int y=0;y<=image.Height-Mask.Length;y++)
+            for(int x=0;x<=image.Width-Mask[0].Length;x++) {
+                int errors=0;
+                for(int j=0;j<Mask.Length && errors<=4;j++)
+                    for(int i=0;i<Mask[j].Length && errors<=4;i++)
+                        if(dark[y+j,x+i]!=(Mask[j][i]=='#')) errors++;
+                if(errors<=4) hits.Add(new Point(x+16,y+7));
+            }
+        return hits.ToArray();
+    }
+}
+'@
+            $bounds=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($top,[ref]$bounds)) 'Explorer bounds unavailable'
+            $left=[int][Math]::Max($bounds.Left,$rect.X-180)
+            $upper=[int][Math]::Max($bounds.Top,$rect.Y+35)
+            $right=[int][Math]::Min($bounds.Right,$rect.Right+25)
+            $bottom=[int][Math]::Min($bounds.Bottom-40,$rect.Y+260)
+            Require ($right-$left -ge 32 -and $bottom-$upper -ge 15) 'Details pane search rectangle invalid'
+            $image=New-Object Drawing.Bitmap ($right-$left),($bottom-$upper)
+            $graphics=[Drawing.Graphics]::FromImage($image)
+            try{
+                $graphics.CopyFromScreen($left,$upper,0,0,$image.Size)
+                $hits=@([LegacyMetadataSaveProbe]::Find($image))
+                $record.SaveGlyphMatches=@($hits|ForEach-Object {@{X=$left+$_.X;Y=$upper+$_.Y}})
+                foreach($share in $roots){try{$image.Save(($share+'metadata-save-search.png'),[Drawing.Imaging.ImageFormat]::Png);break}catch{}}
+                Require ($hits.Count -eq 1) 'No unique Save glyph in the Details pane'
+                $sx=$left+$hits[0].X
+                $sy=$upper+$hits[0].Y
+                $record.SaveMethod='SCREEN_GLYPH'
+            }finally{$graphics.Dispose();$image.Dispose()}
+        }
+        $record.SavePoint=@{X=$sx;Y=$sy}
+        $record.Stage='CLICK_SAVE'
         Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before save'
         Require ([BandProbe]::GetAncestor([BandProbe]::Hit($sx,$sy),2) -eq $top) 'Save point belongs to another window'
         [void][BandProbe]::SetCursorPos($sx,$sy)
@@ -215,6 +278,12 @@ function TestLegacyDetailsPane($window,$shell) {
             if($record.After -eq $value){break}
         }
         Require ($record.After -eq $value) 'Edited Title was not persisted'
+        $record.AfterHash=(Get-FileHash $file -Algorithm SHA256).Hash
+        Require ($record.AfterHash -ne $record.BeforeHash) 'File bytes did not change'
+        $copy=Join-Path 'C:\OEM' ('metadata-readback-'+[Guid]::NewGuid().ToString('N')+'.jpg')
+        Copy-Item $file $copy
+        $record.CopyTitle=[string]$shell.NameSpace('C:\OEM').ParseName([IO.Path]::GetFileName($copy)).ExtendedProperty('System.Title')
+        Require ($record.CopyTitle -eq $value) 'Fresh file copy did not contain persisted title'
         Snapshot $window 'legacy: metadata edited' $true
         $layout=@($state.ResizeSnapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent -and $_.Toolbar.Visible})
         Require ($layout.Count -eq 1) 'Toolbar layout lost during metadata editing'
