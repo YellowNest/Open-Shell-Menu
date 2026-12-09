@@ -347,6 +347,52 @@ public static class RecentLocationProbe {
         $children=[System.Windows.Automation.TreeScope]::Children
         $descendants=[System.Windows.Automation.TreeScope]::Descendants
         $any=[System.Windows.Automation.Condition]::TrueCondition
+        # The settings dialog uses IDOK (Src/Lib/Settings.cpp), while
+        # CMenuContainer exposes virtual children through IAccessible.
+        Add-Type -AssemblyName Accessibility
+        Add-Type -ReferencedAssemblies @('Accessibility.dll','System.dll') -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using Accessibility;
+public static class RecentMenuNative {
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback,IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder name,int n);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
+    delegate bool EnumProc(IntPtr hwnd,IntPtr data);
+    public class Item {
+        public long Hwnd; public string Name; public int X,Y,Width,Height;
+    }
+    public static Item[] Items(string cls) {
+        var items=new List<Item>();
+        EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
+            var name=new System.Text.StringBuilder(256);
+            GetClassName(hwnd,name,name.Capacity);
+            if(name.ToString()!=cls || !IsWindowVisible(hwnd)) return true;
+            IAccessible acc=null;
+            try {
+                Guid iid=new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
+                if(AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc)!=0 || acc==null) return true;
+                for(int i=1;i<=acc.accChildCount;i++) {
+                    try {
+                        string label=acc.get_accName(i);
+                        int state=Convert.ToInt32(acc.get_accState(i));
+                        if(String.IsNullOrEmpty(label)||(state&0x18000)!=0) continue;
+                        int x,y,w,h; acc.accLocation(out x,out y,out w,out h,i);
+                        if(w>0&&h>0) items.Add(new Item{Hwnd=hwnd.ToInt64(),Name=label,X=x,Y=y,Width=w,Height=h});
+                    } catch {}
+                }
+            } catch {} finally { if(acc!=null && Marshal.IsComObject(acc)) Marshal.ReleaseComObject(acc); }
+            return true;
+        },IntPtr.Zero);
+        return items.ToArray();
+    }
+}
+'@
         $record.UIStage='FIRST_RUN_SETTINGS'
         $record.SetupDialogHandled=$false
         for($attempt=0;$attempt -lt 40;$attempt++){
@@ -354,11 +400,11 @@ public static class RecentLocationProbe {
             $settingsWindows=@($root.FindAll($children,$any)|Where-Object {$_.Current.Name -like 'Settings for Open-Shell Menu*' -and -not $_.Current.IsOffscreen})
             if($settingsWindows.Count -eq 1){
                 $dialog=$settingsWindows[0]
-                $buttons=@($dialog.FindAll($descendants,$any)|Where-Object {$_.Current.Name -eq 'OK' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen})
-                Require ($buttons.Count -eq 1) 'First-run settings dialog has no unique OK button'
-                $invoke=$null
-                Require ($buttons[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) 'First-run OK does not support InvokePattern'
-                $invoke.Invoke()
+                $dialogHwnd=[IntPtr][long]$dialog.Current.NativeWindowHandle
+                $ok=[RecentMenuNative]::GetDlgItem($dialogHwnd,1)
+                $record.SetupDialog=@{Hwnd=$dialogHwnd.ToInt64();OK=$ok.ToInt64();Visible=[RecentMenuNative]::IsWindowVisible($ok);Enabled=[RecentMenuNative]::IsWindowEnabled($ok)}
+                Require ($ok -ne [IntPtr]::Zero -and $record.SetupDialog.Enabled) 'Settings IDOK control absent or disabled'
+                Require ([RecentMenuNative]::PostMessage($dialogHwnd,0x111,[IntPtr]1,$ok)) 'Could not submit settings IDOK'
                 for($j=0;$j -lt 40;$j++){
                     Start-Sleep -Milliseconds 250
                     $remaining=@($root.FindAll($children,$any)|Where-Object {$_.Current.Name -like 'Settings for Open-Shell Menu*' -and -not $_.Current.IsOffscreen})
@@ -378,6 +424,12 @@ public static class RecentLocationProbe {
             $seen=@()
             for($i=0;$i -lt 30;$i++){
                 Start-Sleep -Milliseconds 250
+                if($className -eq 'OpenShell.CMenuContainer'){
+                    foreach($native in [RecentMenuNative]::Items($className)){
+                        $seen+=@($native.Name)
+                        if($native.Name.Replace('&','') -in $names){return $native}
+                    }
+                }
                 foreach($window in $root.FindAll($children,$any)){
                     try{
                         if($window.Current.ClassName -ne $className){continue}
@@ -391,8 +443,13 @@ public static class RecentLocationProbe {
             throw ('Menu item not found: '+($names -join ', ')+' in '+$className)
         }
         function MenuMouse($element,[int]$down,[int]$up){
-            $r=$element.Current.BoundingRectangle
-            $x=[int]($r.X+$r.Width/2);$y=[int]($r.Y+$r.Height/2)
+            if($element -is [RecentMenuNative+Item]){
+                $x=[int]($element.X+$element.Width/2);$y=[int]($element.Y+$element.Height/2)
+                Require ([BandProbe]::Hit($x,$y) -eq [IntPtr]$element.Hwnd) 'Native menu item is occluded'
+            }else{
+                $r=$element.Current.BoundingRectangle
+                $x=[int]($r.X+$r.Width/2);$y=[int]($r.Y+$r.Height/2)
+            }
             Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move pointer to menu item'
             if($down){
                 [BandProbe]::mouse_event($down,0,0,0,[UIntPtr]::Zero)
