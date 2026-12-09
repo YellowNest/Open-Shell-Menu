@@ -1,4 +1,4 @@
-name: Recent Documents Open Location shell API reproduction
+name: Recent Documents Open Location actual Start menu regression
 
 permissions:
   contents: read
@@ -247,7 +247,8 @@ jobs:
           print('RECENT_DOCUMENT_LOCATION_RESULT',location)
           assert location.get('Passed'),location
           assert {c['Input'] for c in location['Cases']}=={'SHORTCUT_PIDL','TARGET_PIDL'}
-          print('RECENT_SHORTCUT_VERSUS_TARGET_SELECTION_REPRODUCED')
+          assert location.get('UIPassed') and location.get('UIStage')=='COMPLETE',location
+          print('RECENT_DOCUMENTS_START_MENU_OPEN_LOCATION_PASS')
           PY
       - name: Collect evidence
         if: always()

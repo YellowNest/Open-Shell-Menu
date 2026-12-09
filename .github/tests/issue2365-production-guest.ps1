@@ -314,7 +314,76 @@ public static class RecentLocationProbe {
             if($null -ne $selected -and [long]$selected.HWND -notin $existing){$selected.Quit()}
             Publish 'RECENT_LOCATION_CASE_RECORDED'
         }
-        $record.Passed=(@($record.Cases|Where-Object {$_.Passed}).Count -eq 2)
+        # Exercise the actual installed Start menu and its context menu, not
+        # only the shell selection API. Keep the fixture in Recent.
+        $settings='HKCU:\Software\OpenShell\StartMenu\Settings'
+        New-Item -Path $settings -Force|Out-Null
+        foreach($setting in @{MenuStyle=0;Documents=2;MaxRecentDocuments=15;EnableExplorer=1}.GetEnumerator()){
+            New-ItemProperty -Path $settings -Name $setting.Key -Value $setting.Value -PropertyType DWord -Force|Out-Null
+        }
+        $exe=Join-Path $env:ProgramFiles 'Open-Shell\StartMenu.exe'
+        Require (Test-Path $exe) 'Start menu executable missing'
+        Start-Process $exe -ArgumentList '-reloadsettings'
+        Start-Sleep -Seconds 2
+        Start-Process $exe -ArgumentList '-open'
+        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationTypes
+        $root=[System.Windows.Automation.AutomationElement]::RootElement
+        $children=[System.Windows.Automation.TreeScope]::Children
+        $descendants=[System.Windows.Automation.TreeScope]::Descendants
+        $any=[System.Windows.Automation.Condition]::TrueCondition
+        function FindMenuItem([string]$name,[string]$className) {
+            for($i=0;$i -lt 30;$i++){
+                Start-Sleep -Milliseconds 250
+                foreach($window in $root.FindAll($children,$any)){
+                    try{
+                        if($window.Current.ClassName -ne $className){continue}
+                        foreach($el in $window.FindAll($descendants,$any)){
+                            try{if($el.Current.Name.Replace('&','') -eq $name -and -not $el.Current.IsOffscreen -and -not $el.Current.BoundingRectangle.IsEmpty){return $el}}catch{}
+                        }
+                    }catch{}
+                }
+            }
+            throw ('Menu item not found: '+$name+' in '+$className)
+        }
+        function MenuMouse($element,[int]$down,[int]$up){
+            $r=$element.Current.BoundingRectangle
+            $x=[int]($r.X+$r.Width/2);$y=[int]($r.Y+$r.Height/2)
+            Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot move pointer to menu item'
+            if($down){
+                [BandProbe]::mouse_event($down,0,0,0,[UIntPtr]::Zero)
+                [BandProbe]::mouse_event($up,0,0,0,[UIntPtr]::Zero)
+            }
+        }
+        $record.UIStage='DOCUMENTS_MENU'
+        $documents=FindMenuItem 'Documents' 'OpenShell.CMenuContainer'
+        MenuMouse $documents 0 0
+        Start-Sleep -Seconds 1
+        $record.UIStage='RECENT_ITEM'
+        $itemName=[IO.Path]::GetFileNameWithoutExtension($link)
+        $item=FindMenuItem $itemName 'OpenShell.CMenuContainer'
+        MenuMouse $item 8 16
+        $record.UIStage='CONTEXT_MENU'
+        $location=FindMenuItem 'Open Location' '#32768'
+        MenuMouse $location 2 4
+        $record.UIStage='SELECTION'
+        $record.UIObserved=@()
+        $record.UIPassed=$false
+        for($i=0;$i -lt 50;$i++){
+            Start-Sleep -Milliseconds 250
+            foreach($window in $shell.Windows()){
+                try{
+                    $path=[string]$window.Document.Folder.Self.Path
+                    $items=@($window.Document.SelectedItems()|ForEach-Object {[string]$_.Path})
+                    $record.UIObserved=@(@{Folder=$path;Selected=$items})
+                    if($path -eq $dir -and $items -contains $file){$record.UIPassed=$true;break}
+                }catch{}
+            }
+            if($record.UIPassed){break}
+        }
+        Require $record.UIPassed 'Actual Start menu Open Location did not select target document'
+        $record.UIStage='COMPLETE'
+        $record.Passed=(@($record.Cases|Where-Object {$_.Passed}).Count -eq 2 -and $record.UIPassed)
     }catch{$record.Error=$_.Exception.Message}
     finally{if($link -and (Test-Path -LiteralPath $link)){Remove-Item -LiteralPath $link -Force}}
     $state.RecentLocationTest=$record
