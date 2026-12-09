@@ -156,49 +156,57 @@ function TestLegacyDetailsPane($window,$shell) {
         $record.Stage='LOCATE_TITLE'
         Require ($candidates.Count -eq 1) 'Expected exactly one editable Title field in the Details pane'
         $record.TitleField=@{Name=$candidates[0].Current.Name;Id=$candidates[0].Current.AutomationId;Class=$candidates[0].Current.ClassName}
-        $edit=$null
-        foreach($candidate in $candidates){
-            $pattern=$null
-            if($candidate.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and -not $pattern.Current.IsReadOnly){
-                $edit=$candidate;break
-            }
+        $target=$candidates[0]
+        $record.Stage='ACTIVATE_TITLE'
+        # DirectUI exposes the display element as Edit but creates the real
+        # input box only when clicked. The screenshot confirms that this
+        # occurs even if the UIA focused element remains the outer pane.
+        $rect=$target.Current.BoundingRectangle
+        $x=[int]($rect.X+$rect.Width/2)
+        $y=[int]($rect.Y+$rect.Height/2)
+        $record.TitlePoint=@{X=$x;Y=$y}
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground'
+        Require ([BandProbe]::GetAncestor([BandProbe]::Hit($x,$y),2) -eq $top) 'Title point belongs to another window'
+        [void][BandProbe]::SetCursorPos($x,$y)
+        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 700
+        $record.Focus=@()
+        $saveButtons=@()
+        for($i=0;$i -lt 10;$i++){
+            $saveButtons=@($root.FindAll($scope,$condition)|Where-Object {try{$_.Current.Name -eq 'Save' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen}catch{$false}})
+            if($saveButtons.Count -eq 1){break}
+            Start-Sleep -Milliseconds 200
         }
-        if($null -eq $edit){
-            # Activate a uniquely identified title field, never an arbitrary edit control.
-            Require ($candidates.Count -eq 1) 'Ambiguous Title field'
-            $record.Stage='ACTIVATE_TITLE'
-            $point=$candidates[0].GetClickablePoint()
-            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground'
-            $hit=[BandProbe]::Hit([int]$point.X,[int]$point.Y)
-            Require ([BandProbe]::GetAncestor($hit,2) -eq $top) 'Title point belongs to another window'
-            [void][BandProbe]::SetCursorPos([int]$point.X,[int]$point.Y)
-            [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
-            [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
-            Start-Sleep -Milliseconds 500
-            $edit=[Windows.Automation.AutomationElement]::FocusedElement
-            Require ($edit.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) 'Title click did not focus an edit control'
-            $record.FocusedEditor=@{Name=$edit.Current.Name;Id=$edit.Current.AutomationId;Class=$edit.Current.ClassName}
-            Require ($edit.Current.ProcessId -eq $candidates[0].Current.ProcessId) 'Title editor belongs to another process'
-            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground after Title activation'
-        }
-        $pattern=$null
-        Require ($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and -not $pattern.Current.IsReadOnly) 'Title field not editable'
+        Require ($saveButtons.Count -eq 1) 'Metadata edit session did not expose a unique Save button'
+        # Click the visible input again. Use keyboard input rather than requiring
+        # ValuePattern support from the legacy DirectUI accessibility provider.
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before input'
+        Require ([BandProbe]::GetAncestor([BandProbe]::Hit($x,$y),2) -eq $top) 'Title input point changed'
+        [void][BandProbe]::SetCursorPos($x,$y)
+        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 300
+        $focused=[Windows.Automation.AutomationElement]::FocusedElement
+        $record.Focus+=@{Name=$focused.Current.Name;Id=$focused.Current.AutomationId;Class=$focused.Current.ClassName;Type=$focused.Current.ControlType.ProgrammaticName;ProcessId=$focused.Current.ProcessId}
+        Require ($focused.Current.ProcessId -eq $target.Current.ProcessId) 'Focus belongs to another process'
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground after Title activation'
         $record.Stage='EDIT_TITLE'
         $value='OpenShell Metadata Regression'
         $record.Expected=$value
-        $pattern.SetValue($value)
-        Start-Sleep -Milliseconds 500
-        $buttons=@($root.FindAll($scope,$condition)|Where-Object {try{$_.Current.Name -eq 'Save' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen}catch{$false}})
-        if($buttons.Count -eq 1){
-            $invoke=$null
-            Require ($buttons[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) 'Save button not invokable'
-            $invoke.Invoke()
-        }else{
-            Require ($buttons.Count -eq 0) 'Ambiguous Save buttons'
-            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before commit'
-            $edit.SetFocus()
-            $keys.SendKeys('{ENTER}')
-        }
+        $keys.SendKeys('^a')
+        $keys.SendKeys($value)
+        Start-Sleep -Milliseconds 700
+        $saveButtons=@($root.FindAll($scope,$condition)|Where-Object {try{$_.Current.Name -eq 'Save' -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen}catch{$false}})
+        Require ($saveButtons.Count -eq 1) 'Unique Save button unavailable after input'
+        $save=$saveButtons[0].Current.BoundingRectangle
+        $sx=[int]($save.X+$save.Width/2)
+        $sy=[int]($save.Y+$save.Height/2)
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before save'
+        Require ([BandProbe]::GetAncestor([BandProbe]::Hit($sx,$sy),2) -eq $top) 'Save point belongs to another window'
+        [void][BandProbe]::SetCursorPos($sx,$sy)
+        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
         $record.Stage='VERIFY_DISK_PROPERTY'
         for($i=0;$i -lt 20;$i++){
             Start-Sleep -Milliseconds 500
