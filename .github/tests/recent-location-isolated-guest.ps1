@@ -347,6 +347,33 @@ public static class RecentLocationProbe {
         $children=[System.Windows.Automation.TreeScope]::Children
         $descendants=[System.Windows.Automation.TreeScope]::Descendants
         $any=[System.Windows.Automation.Condition]::TrueCondition
+        $record.UIStage='FIRST_RUN_SETTINGS'
+        $record.SetupDialogHandled=$false
+        for($attempt=0;$attempt -lt 40;$attempt++){
+            Start-Sleep -Milliseconds 250
+            $settingsWindows=@($root.FindAll($children,$any)|Where-Object {$_.Current.Name -like 'Settings for Open-Shell Menu*' -and -not $_.Current.IsOffscreen})
+            if($settingsWindows.Count -eq 1){
+                $dialog=$settingsWindows[0]
+                $buttons=@($dialog.FindAll($descendants,$any)|Where-Object {$_.Current.Name -eq 'OK' -and $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen})
+                Require ($buttons.Count -eq 1) 'First-run settings dialog has no unique OK button'
+                $invoke=$null
+                Require ($buttons[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) 'First-run OK does not support InvokePattern'
+                $invoke.Invoke()
+                for($j=0;$j -lt 40;$j++){
+                    Start-Sleep -Milliseconds 250
+                    $remaining=@($root.FindAll($children,$any)|Where-Object {$_.Current.Name -like 'Settings for Open-Shell Menu*' -and -not $_.Current.IsOffscreen})
+                    if($remaining.Count -eq 0){break}
+                }
+                Require ($remaining.Count -eq 0) 'First-run settings dialog did not close'
+                $record.SetupDialogHandled=$true
+                Start-Process $exe -ArgumentList '-open'
+                break
+            }
+            if(@($root.FindAll($children,$any)|Where-Object {$_.Current.ClassName -eq 'OpenShell.CMenuContainer' -and -not $_.Current.IsOffscreen}).Count -gt 0){break}
+        }
+        $record.TopWindows=@($root.FindAll($children,$any)|ForEach-Object {try{@{Name=$_.Current.Name;Class=$_.Current.ClassName;Offscreen=$_.Current.IsOffscreen;ProcessId=$_.Current.ProcessId}}catch{}})
+        $state.RecentLocationTest=$record
+        Publish 'START_MENU_INITIALIZED'
         function FindMenuItem([string[]]$names,[string]$className) {
             $seen=@()
             for($i=0;$i -lt 30;$i++){
@@ -377,13 +404,16 @@ public static class RecentLocationProbe {
         MenuMouse $documents 0 0
         Start-Sleep -Seconds 1
         $record.UIStage='RECENT_ITEM'
+        Publish 'DOCUMENTS_MENU_OPENED'
         $itemName=[IO.Path]::GetFileNameWithoutExtension($link)
         $item=FindMenuItem @($itemName,($itemName+'.txt')) 'OpenShell.CMenuContainer'
         MenuMouse $item 8 16
         $record.UIStage='CONTEXT_MENU'
+        Publish 'RECENT_CONTEXT_MENU_OPENED'
         $location=FindMenuItem @('Open Location','Open file location') '#32768'
         MenuMouse $location 2 4
         $record.UIStage='SELECTION'
+        Publish 'OPEN_LOCATION_CLICKED'
         $record.UIObserved=@()
         $record.UIPassed=$false
         for($i=0;$i -lt 50;$i++){
