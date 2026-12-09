@@ -1,4 +1,4 @@
-name: Issue 2365 OldExplorer candidate validation (26H2 10248)
+name: Issue 2365 automatic activation opt-out regression (26H2 10248)
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-oldexplorer
+      - research/issue-2365-optout
     paths:
       - '.github/workflows/issue2365-oldexplorer-repro.yml'
       - '.github/tests/issue2365-production-guest.ps1'
@@ -205,6 +205,11 @@ jobs:
           assert len(r['NavigationTests'])==2 and all(t['Passed'] and t['InputMode']=='MOUSE' and t['After']=='C:\\' for t in r['NavigationTests']),r['NavigationTests']
           assert len(r['ResizeTests'])==2 and all(t['Passed'] for t in r['ResizeTests']),r['ResizeTests']
           print('STANDARD_AND_LEGACY_LAYOUT_NAVIGATION_RESIZE_PASS (without ExplorerPatcher)')
+          opt=r.get('OptOutTests',[])
+          print('OPT_OUT_RESULTS',opt)
+          assert len(opt)==4 and {(x['Disabled'],x['Kind']) for x in opt}=={(0,'standard'),(1,'standard'),(0,'legacy'),(1,'legacy')},opt
+          assert all(x['Passed'] for x in opt),opt
+          print('AUTOMATIC_ACTIVATION_OPT_OUT_AND_REENABLE_PASS')
           PY
       - name: Collect evidence
         if: always()

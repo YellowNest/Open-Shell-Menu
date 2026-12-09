@@ -1033,6 +1033,66 @@ public static class BandProbe {
     for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($legacyHwnd);$i++){Start-Sleep -Milliseconds 250}
     Require (-not [BandProbe]::IsWindow($legacyHwnd)) 'Legacy window failed to close'
     Publish 'LEGACY_CAPTURED'
+    # Fresh Explorer processes are required because Classic Explorer caches settings.
+    # Exercise both launch paths with the actual automatic-activation opt-out.
+    $state.OptOutTests=@()
+    foreach($disabled in @(1,0)){
+        New-ItemProperty -Path $settings -Name NoInitialToolbar -PropertyType DWord -Value $disabled -Force|Out-Null
+        Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
+        $oldPids=@(Get-Process explorer -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $sessionId}|ForEach-Object Id)
+        Get-Process explorer -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $sessionId}|Stop-Process -Force
+        Start-Process explorer.exe
+        for($i=0;$i -lt 40;$i++){
+            if([BandProbe]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero){break}
+            Start-Sleep -Seconds 2
+        }
+        Require ([BandProbe]::FindWindow('Shell_TrayWnd',$null) -ne [IntPtr]::Zero) 'Explorer restart failed'
+        $shell=New-Object -ComObject Shell.Application
+        foreach($kind in @('standard','legacy')){
+            $w=$null
+            if($kind -eq 'standard'){
+                $w=WaitFolder $shell $folder
+            }else{
+                $existing=@($shell.Windows()|ForEach-Object {[long]$_.HWND})
+                $launch=[System.Diagnostics.Process]::Start($startInfo)
+                if($null -ne $launch){$launch.Dispose()}
+                for($i=0;$i -lt 100 -and $null -eq $w;$i++){
+                    Start-Sleep -Milliseconds 200
+                    foreach($candidate in $shell.Windows()){
+                        try{
+                            if(([long]$candidate.HWND -notin $existing) -and ([string]$candidate.LocationURL).TrimEnd('/') -eq $publicUri){$w=$candidate;break}
+                        }catch{}
+                    }
+                }
+                Require ($null -ne $w) 'Opt-out legacy window not found'
+                $w.Navigate($folder)
+                for($i=0;$i -lt 100;$i++){
+                    if(([string]$w.LocationURL).TrimEnd('/') -eq $expected){break}
+                    Start-Sleep -Milliseconds 200
+                }
+                Require (([string]$w.LocationURL).TrimEnd('/') -eq $expected) 'Opt-out legacy navigation failed'
+            }
+            Start-Sleep -Seconds 12
+            Snapshot $w ("optout=$disabled $kind") $true
+            $sample=$state.ResizeSnapshots[-1]
+            Require ($sample.ExplorerPid -notin $oldPids) 'Explorer did not reload settings in a fresh process'
+            Require ($sample.ClassicExplorerModules -contains 'ClassicExplorer64.dll') 'Classic Explorer DLL not loaded'
+            $visible=@($sample.ConfirmedToolbars|Where-Object {$_.Visible})
+            $wrappers=@($sample.BandWindows|Where-Object {$_.Visible})
+            $classNames=@($sample.Children|ForEach-Object Class)
+            Require ($classNames -contains 'ShellTabWindowClass') 'Unexpected test host'
+            if($kind -eq 'legacy'){Require ($classNames -contains 'ReBarWindow32' -and $classNames -contains 'UIRibbonCommandBarDock') 'Legacy layout not exercised'}
+            $layouts=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+            $passed=if($disabled -eq 1){$visible.Count -eq 0 -and $wrappers.Count -eq 0}else{$visible.Count -eq 1 -and $wrappers.Count -eq 1 -and $layouts.Count -eq 1}
+            $state.OptOutTests+=@{Disabled=$disabled;Kind=$kind;Pid=$sample.ExplorerPid;VisibleToolbars=$visible.Count;VisibleWrappers=$wrappers.Count;SeparateLayouts=$layouts.Count;Passed=$passed}
+            Publish 'OPTOUT_CASE_RECORDED'
+            $hwnd=[IntPtr][long]$w.HWND
+            $w.Quit()
+            for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($hwnd);$i++){Start-Sleep -Milliseconds 250}
+            Require (-not [BandProbe]::IsWindow($hwnd)) 'Opt-out test window failed to close'
+        }
+    }
+    Publish 'OPTOUT_CAPTURED'
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'
