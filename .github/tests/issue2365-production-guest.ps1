@@ -148,13 +148,14 @@ function TestLegacyDetailsPane($window,$shell) {
                 $c=$element.Current
                 if($c.IsOffscreen){continue}
                 $record.Elements+=@{Name=$c.Name;Type=$c.ControlType.ProgrammaticName;Class=$c.ClassName;Id=$c.AutomationId}
-                if($c.Name -match '^(Title)(:|$)' -and $c.IsEnabled -and -not $c.BoundingRectangle.IsEmpty){
+                if($c.Name -eq 'Title' -and $c.AutomationId -eq 'PreviewMetadataControlEditable' -and $c.ClassName -eq 'MetadataDisplayElement' -and $c.ControlType -eq [Windows.Automation.ControlType]::Edit -and $c.IsEnabled -and -not $c.BoundingRectangle.IsEmpty){
                     $candidates+=@($element)
                 }
             }catch{}
         }
         $record.Stage='LOCATE_TITLE'
-        Require ($candidates.Count -gt 0) 'No visible Title field in the Details pane'
+        Require ($candidates.Count -eq 1) 'Expected exactly one editable Title field in the Details pane'
+        $record.TitleField=@{Name=$candidates[0].Current.Name;Id=$candidates[0].Current.AutomationId;Class=$candidates[0].Current.ClassName}
         $edit=$null
         foreach($candidate in $candidates){
             $pattern=$null
@@ -165,6 +166,7 @@ function TestLegacyDetailsPane($window,$shell) {
         if($null -eq $edit){
             # Activate a uniquely identified title field, never an arbitrary edit control.
             Require ($candidates.Count -eq 1) 'Ambiguous Title field'
+            $record.Stage='ACTIVATE_TITLE'
             $point=$candidates[0].GetClickablePoint()
             Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground'
             $hit=[BandProbe]::Hit([int]$point.X,[int]$point.Y)
@@ -175,6 +177,9 @@ function TestLegacyDetailsPane($window,$shell) {
             Start-Sleep -Milliseconds 500
             $edit=[Windows.Automation.AutomationElement]::FocusedElement
             Require ($edit.Current.ControlType -eq [Windows.Automation.ControlType]::Edit) 'Title click did not focus an edit control'
+            $record.FocusedEditor=@{Name=$edit.Current.Name;Id=$edit.Current.AutomationId;Class=$edit.Current.ClassName}
+            Require ($edit.Current.ProcessId -eq $candidates[0].Current.ProcessId) 'Title editor belongs to another process'
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground after Title activation'
         }
         $pattern=$null
         Require ($edit.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$pattern) -and -not $pattern.Current.IsReadOnly) 'Title field not editable'
