@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$state=[ordered]@{Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@();HistoryTests=@();ActivationTests=@()}
+$state=[ordered]@{DividerTests=@();Stage='BOOT';Terminal=$false;Snapshots=@();Calls=@();NavigationTests=@();ResizeTests=@();ResizeSnapshots=@();TabTests=@();TabSnapshots=@();HistoryTests=@();ActivationTests=@()}
 $roots=@('\\host.lan\Data\','Z:\')
 $trace=Join-Path $env:TEMP 'OpenShell-ExplorerBand-2365.log'
 function Publish([string]$stage,[bool]$terminal=$false) {
@@ -328,6 +328,37 @@ function TestUpButton($window,[string]$folder) {
     $state.NavigationTests+=@($record)
     Publish 'NAVIGATION_TEST_RECORDED'
 }
+function CheckDivider($sample,[string]$label) {
+    Add-Type -AssemblyName System.Drawing
+    $layouts=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layouts.Count -eq 1) 'Divider: expected one toolbar layout'
+    $l=$layouts[0]
+    $wrapper=@($sample.BandWindows|Where-Object {$_.Handle -eq $l.Toolbar.Parent})
+    Require ($wrapper.Count -eq 1) 'Divider: wrapper missing'
+    Require ($wrapper[0].Bottom-$l.Toolbar.Bottom -eq 1 -and $l.View.Top -eq $wrapper[0].Bottom) 'Divider: missing or overlapping reserved pixel row'
+    $top=[IntPtr][long]$sample.Hwnd
+    ActivateTestExplorer $top
+    $width=$l.Toolbar.Right-$l.Toolbar.Left
+    $y=$l.Toolbar.Bottom
+    $bmp=New-Object Drawing.Bitmap $width,2
+    $g=[Drawing.Graphics]::FromImage($bmp)
+    try{
+        $g.CopyFromScreen($l.Toolbar.Left,$y-1,0,0,$bmp.Size)
+        $pixels=@()
+        $above=@()
+        foreach($fraction in @(0.2,0.4,0.6,0.8)){
+            $x=[int]($width*$fraction)
+            Require ([BandProbe]::Hit(($l.Toolbar.Left+$x),$y) -eq [IntPtr][long]$wrapper[0].Handle) 'Divider: pixel belongs to another window'
+            $pixels+=@($bmp.GetPixel($x,1).ToArgb())
+            $above+=@($bmp.GetPixel($x,0).ToArgb())
+        }
+        $dark=[Drawing.Color]::FromArgb(58,58,58).ToArgb()
+        $light=[Drawing.SystemColors]::ControlDark.ToArgb()
+        Require (@($pixels|Select-Object -Unique).Count -eq 1 -and $pixels[0] -in @($dark,$light)) 'Divider: expected uniform themed border pixels'
+        Require (@($above|Where-Object {$_ -ne $pixels[0]}).Count -gt 0) 'Divider: no contrast from toolbar background'
+        $state.DividerTests+=@{Label=$label;Passed=$true;Pixel=$pixels[0];Above=$above;Width=$width;Height=1}
+    }finally{$g.Dispose();$bmp.Dispose()}
+}
 function TestResize($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Passed=$false;Checks=@()}
     $top=[IntPtr]::Zero
@@ -339,12 +370,14 @@ function TestResize($window,[string]$folder) {
         $originalWidth=$original[0].Host.Right-$original[0].Host.Left
         $record.OriginalHostWidth=$originalWidth
         $record.OriginalToolbar=$original[0].Toolbar.Handle
+        CheckDivider $baseline ($baseline.Label+': INITIAL')
         foreach($mode in @('MAXIMIZED','RESTORED')){
             $cmd=if($mode -eq 'MAXIMIZED'){3}else{9}
             [void][BandProbe]::ShowWindow($top,$cmd)
             Start-Sleep -Seconds 3
             Snapshot $window ($folder+': '+$mode) $true
             $sample=$state.ResizeSnapshots[-1]
+            CheckDivider $sample ($baseline.Label+': '+$mode)
             $visible=@($sample.AlternateLayout|Where-Object {$_.Toolbar.Visible})
             $check=[ordered]@{Mode=$mode;Hwnd=$sample.Hwnd;VisibleToolbars=$visible.Count;Passed=$false}
             if($visible.Count -eq 1){
