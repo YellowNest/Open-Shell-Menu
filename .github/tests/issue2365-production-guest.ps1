@@ -52,6 +52,8 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     [void][BandProbe]::GetWindowThreadProcessId($h,[ref]$procId)
     $moduleNames=@()
     $moduleError=$null
+    $epModules=@()
+    try{$epModules=@((Get-Process -Id $procId).Modules | Where-Object {$_.FileName -eq (Join-Path $env:WINDIR 'dxgi.dll') -or $_.FileName -like ((Join-Path $env:ProgramFiles 'ExplorerPatcher')+'\*')}|ForEach-Object {$_.ModuleName})}catch{}
     try {$moduleNames=@((Get-Process -Id $procId).Modules|Where-Object {$_.ModuleName -like '*ClassicExplorer*'}|ForEach-Object ModuleName)}
     catch {$moduleError=$_.Exception.Message}
     $list=@($children.ToArray())
@@ -74,7 +76,7 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
         $separate=($null -ne $view -and $toolbar.Bottom -le $view.Top -and $view.Right -gt $view.Left -and $view.Bottom -gt $view.Top)
         $layout+=@{Toolbar=$toolbar;Host=$hostWindow;View=$view;FitsHost=$fits;SeparateFromContent=$separate}
     }
-    $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ExplorerPatcherModules=$epModules;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
@@ -182,87 +184,29 @@ function TestLegacyDetailsPane($window,$shell) {
         $keys.SendKeys($value)
         Start-Sleep -Milliseconds 700
         $record.Stage='LOCATE_SAVE'
-        $freshRoot=[Windows.Automation.AutomationElement]::FromHandle($top)
         $saveButtons=@()
         $record.SaveCandidates=@()
-        foreach($element in $freshRoot.FindAll($scope,$condition)){
-            try{
-                $c=$element.Current
-                if($c.Name -ne 'Save'){continue}
-                $record.SaveCandidates+=@{Name=$c.Name;Type=$c.ControlType.ProgrammaticName;Class=$c.ClassName;Id=$c.AutomationId;Enabled=$c.IsEnabled;Offscreen=$c.IsOffscreen;Rect=$c.BoundingRectangle.ToString()}
-                if($c.IsEnabled -and -not $c.IsOffscreen -and -not $c.BoundingRectangle.IsEmpty){$saveButtons+=@($element)}
-            }catch{}
-        }
-        if($saveButtons.Count -eq 1){
-            $save=$saveButtons[0].Current.BoundingRectangle
-            $sx=[int]($save.X+$save.Width/2)
-            $sy=[int]($save.Y+$save.Height/2)
-            $record.SaveMethod='UIA'
-        }else{
-            Require ($saveButtons.Count -eq 0) 'Ambiguous Save controls'
-            # Match the actual Save glyph from the verified 1296x768 guest
-            # capture, not a hard-coded click coordinate. Search only the
-            # area below the title field in the right-hand Details pane.
-            Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @'
-using System;
-using System.Drawing;
-public static class LegacyMetadataSaveProbe {
-    static readonly string[] Mask = {
-        "................................",
-        "................................",
-        "................................",
-        "......###.......................",
-        ".....#..........................",
-        ".....#..........................",
-        ".....#......##..#....#..###.....",
-        "......##......#........#........",
-        "........#...###..#..#..####.....",
-        "...........#..#........#........",
-        "........#..#..#...##...#........",
-        ".....###...####...#.....###.....",
-        "................................",
-        "................................",
-        "................................"
-    };
-    public static Point[] Find(Bitmap image) {
-        bool[,] dark = new bool[image.Height,image.Width];
-        for (int y=0;y<image.Height;y++) for (int x=0;x<image.Width;x++) {
-            Color p=image.GetPixel(x,y);
-            dark[y,x]=Math.Max(p.R,Math.Max(p.G,p.B))<160;
-        }
-        var hits=new System.Collections.Generic.List<Point>();
-        for(int y=0;y<=image.Height-Mask.Length;y++)
-            for(int x=0;x<=image.Width-Mask[0].Length;x++) {
-                int errors=0;
-                for(int j=0;j<Mask.Length && errors<=4;j++)
-                    for(int i=0;i<Mask[j].Length && errors<=4;i++)
-                        if(dark[y+j,x+i]!=(Mask[j][i]=='#')) errors++;
-                if(errors<=4) hits.Add(new Point(x+16,y+7));
+        # Windows exposes the actual Save control as a CCPushButton Pane,
+        # not as ControlType.Button. Match its observed automation identity.
+        for($attempt=0;$attempt -lt 15;$attempt++){
+            $freshRoot=[Windows.Automation.AutomationElement]::FromHandle($top)
+            $saveButtons=@()
+            foreach($element in $freshRoot.FindAll($scope,$condition)){
+                try{
+                    $c=$element.Current
+                    if($c.AutomationId -ne 'PreviewSaveMetadata' -or $c.ClassName -ne 'CCPushButton' -or $c.Name -ne 'Save'){continue}
+                    $record.SaveCandidates+=@{Name=$c.Name;Type=$c.ControlType.ProgrammaticName;Class=$c.ClassName;Id=$c.AutomationId;Enabled=$c.IsEnabled;Offscreen=$c.IsOffscreen;Rect=$c.BoundingRectangle.ToString()}
+                    if($c.IsEnabled -and -not $c.IsOffscreen -and -not $c.BoundingRectangle.IsEmpty){$saveButtons+=@($element)}
+                }catch{}
             }
-        return hits.ToArray();
-    }
-}
-'@
-            $bounds=New-Object 'BandProbe+Rect'
-            Require ([BandProbe]::GetWindowRect($top,[ref]$bounds)) 'Explorer bounds unavailable'
-            $left=[int][Math]::Max($bounds.Left,$rect.X-180)
-            $upper=[int][Math]::Max($bounds.Top,$rect.Y+35)
-            $right=[int][Math]::Min($bounds.Right,$rect.Right+25)
-            $bottom=[int][Math]::Min($bounds.Bottom-40,$rect.Y+260)
-            Require ($right-$left -ge 32 -and $bottom-$upper -ge 15) 'Details pane search rectangle invalid'
-            $image=New-Object Drawing.Bitmap ($right-$left),($bottom-$upper)
-            $graphics=[Drawing.Graphics]::FromImage($image)
-            try{
-                $graphics.CopyFromScreen($left,$upper,0,0,$image.Size)
-                $hits=@([LegacyMetadataSaveProbe]::Find($image))
-                $record.SaveGlyphMatches=@($hits|ForEach-Object {@{X=$left+$_.X;Y=$upper+$_.Y}})
-                foreach($share in $roots){try{$image.Save(($share+'metadata-save-search.png'),[Drawing.Imaging.ImageFormat]::Png);break}catch{}}
-                Require ($hits.Count -eq 1) 'No unique Save glyph in the Details pane'
-                $sx=$left+$hits[0].X
-                $sy=$upper+$hits[0].Y
-                $record.SaveMethod='SCREEN_GLYPH'
-            }finally{$graphics.Dispose();$image.Dispose()}
+            if($saveButtons.Count -gt 0){break}
+            Start-Sleep -Milliseconds 200
         }
+        Require ($saveButtons.Count -eq 1) 'Expected exactly one enabled metadata Save control'
+        $save=$saveButtons[0].Current.BoundingRectangle
+        $sx=[int]($save.X+$save.Width/2)
+        $sy=[int]($save.Y+$save.Height/2)
+        $record.SaveMethod='UIA'
         $record.SavePoint=@{X=$sx;Y=$sy}
         $record.Stage='CLICK_SAVE'
         Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before save'
@@ -1156,6 +1100,24 @@ public static class BandProbe {
     New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value $testItems -Force|Out-Null
     $state.TestToolbarItems=@($testItems)
     $since=Get-Date
+    Publish 'INSTALLING_EXPLORERPATCHER'
+    $epSource=Join-Path $source 'ep_setup.exe'
+    Require (Test-Path $epSource) 'ExplorerPatcher installer missing'
+    Copy-Item $epSource C:\OEM\ep_setup.exe -Force
+    $state.ExplorerPatcherSHA256=(Get-FileHash C:\OEM\ep_setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+    Require ($state.ExplorerPatcherSHA256 -eq '25de01dfb87fb98f7b41ed64e079db9d5e827f57032a307375182bbc5c6e03cc') 'ExplorerPatcher hash mismatch'
+    # Clean throwaway VM only. Do not change Defender or other protection settings.
+    $ep=Start-Process C:\OEM\ep_setup.exe -PassThru
+    Require ($ep.WaitForExit(300000)) 'ExplorerPatcher setup did not complete'
+    $state.ExplorerPatcherExit=$ep.ExitCode
+    Require ($ep.ExitCode -eq 0) 'ExplorerPatcher installation failed'
+    Require (Test-Path (Join-Path $env:ProgramFiles 'ExplorerPatcher\ep_gui.dll')) 'ExplorerPatcher files absent'
+    $state.ExplorerPatcherVersion=(Get-Item (Join-Path $env:ProgramFiles 'ExplorerPatcher\ep_gui.dll')).VersionInfo.FileVersion
+    $epKey='HKCU:\Software\ExplorerPatcher'
+    New-Item $epKey -Force|Out-Null
+    # Hold the command UI at the Windows default; OldExplorer supplies the legacy layout.
+    New-ItemProperty $epKey -Name FileExplorerCommandUI -PropertyType DWord -Value 0 -Force|Out-Null
+    $state.ExplorerPatcherCommandUI=0
     Publish 'RESTARTING_EXPLORER'
     $sessionId=(Get-Process -Id $PID).SessionId
     Get-Process explorer -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $sessionId} | Stop-Process -Force
