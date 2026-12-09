@@ -2,6 +2,8 @@ $ErrorActionPreference='Stop'
 $roots=@('\\host.lan\Data\','Z:\')
 $local='C:\OEM\issue2365-upgrade-state.json'
 $task='Issue2365TargetResume'
+$startup=Join-Path ([Environment]::GetFolderPath('Startup')) 'Issue2365TargetResume.cmd'
+$bootTask='Issue2365BootObservation'
 $state=[ordered]@{}
 $prior=$null
 $boot=(Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToString('o')
@@ -31,7 +33,11 @@ $mutex=New-Object System.Threading.Mutex($false,'Local\Issue2365TargetUpgrade')
 if(-not $mutex.WaitOne(0)){exit 0}
 try{
     if(Test-Path $local){$prior=Get-Content $local -Raw|ConvertFrom-Json}
-    if($prior.Stage -in @('TARGET_BUILD_READY','UPGRADE_FAILED')){exit 0}
+    if($prior.Stage -in @('PROBE_RETURNED','UPGRADE_FAILED')){exit 0}
+    if($prior.Stage -eq 'TARGET_BUILD_READY' -and (Test-Path 'C:\OEM\issue2365-report.json')){
+        $previousReport=Get-Content 'C:\OEM\issue2365-report.json' -Raw|ConvertFrom-Json
+        if($previousReport.Terminal){exit 0}
+    }
     $v=VersionInfo
     Require ($v.Build -eq 26300) 'Clean 26H2 installation did not reach expected build family'
     if($prior.Stage -eq 'RESTART_AFTER_CU' -and $prior.Boot -eq $boot){exit 0}
@@ -44,7 +50,32 @@ try{
         $logon=New-ScheduledTaskTrigger -AtLogOn -User $account
         $repeat=New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Hours 2)
         $principal=New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Highest
-        Register-ScheduledTask -TaskName $task -Action $action -Trigger @($logon,$repeat) -Principal $principal -Force|Out-Null
+        $taskSettings=New-ScheduledTaskSettingsSet -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName $task -Action $action -Trigger @($logon,$repeat) -Principal $principal -Settings $taskSettings -Force|Out-Null
+        # A separate interactive startup entry provides a second launch path.
+        # The existing mutex serializes both paths. No logon policy is changed.
+        Set-Content -LiteralPath $startup -Encoding Ascii -Value '@echo off','start "" /min powershell.exe -NoProfile -STA -ExecutionPolicy Bypass -File C:\OEM\issue2365-target-upgrade.ps1'
+        # Record whether Windows reaches Task Scheduler after servicing even
+        # if the interactive session never starts.
+        $observer=@'
+$ErrorActionPreference='Continue'
+for($i=0;$i -lt 20;$i++){
+    try {
+        $os=Get-CimInstance Win32_OperatingSystem -ErrorAction Stop
+        $v=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        $t=Get-ScheduledTask -TaskName Issue2365TargetResume -ErrorAction SilentlyContinue
+        $info=Get-ScheduledTaskInfo -TaskName Issue2365TargetResume -ErrorAction SilentlyContinue
+        $record=@{Stage='POST_REBOOT_OBSERVATION';Boot=$os.LastBootUpTime.ToString('o');Build=$v.CurrentBuildNumber;UBR=$v.UBR;ExplorerProcesses=@(Get-Process explorer -ErrorAction SilentlyContinue).Count;TaskState=[string]$t.State;LastTaskResult=$info.LastTaskResult;Updated=(Get-Date).ToString('o')}|ConvertTo-Json
+        Set-Content C:\OEM\issue2365-boot-observation.json $record -Encoding UTF8
+        Set-Content '\\host.lan\Data\issue2365-boot-observation.json' $record -Encoding UTF8 -ErrorAction Stop
+    }catch{}
+    Start-Sleep -Seconds 30
+}
+'@
+        Set-Content C:\OEM\issue2365-boot-observation.ps1 $observer -Encoding UTF8
+        $obsAction=New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\OEM\issue2365-boot-observation.ps1'
+        $obsPrincipal=New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+        Register-ScheduledTask -TaskName $bootTask -Action $obsAction -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $obsPrincipal -Force|Out-Null
         $root=$null
         for($i=0;$i -lt 100;$i++){
             foreach($candidate in $roots){if(Test-Path ($candidate+'packages\ready.txt')){$root=$candidate;break}}
@@ -66,10 +97,18 @@ try{
     }
     Require ($v.Build -eq 26300 -and $v.UBR -eq 10248) 'Affected build not reached'
     Publish 'TARGET_BUILD_READY'
-    if(Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $task -Confirm:$false}
     Start-Sleep -Seconds 15
     & C:\OEM\issue2365-guest.ps1
-    exit $LASTEXITCODE
+    $guestExit=$LASTEXITCODE
+    Require (Test-Path 'C:\OEM\issue2365-report.json') 'Guest probe returned without a local report'
+    $report=Get-Content 'C:\OEM\issue2365-report.json' -Raw|ConvertFrom-Json
+    Require ($report.Terminal -eq $true) 'Guest probe returned without a terminal report'
+    Publish 'PROBE_RETURNED'
+    Remove-Item -LiteralPath $startup -ErrorAction SilentlyContinue
+    foreach($name in @($task,$bootTask)){
+        if(Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue){Unregister-ScheduledTask -TaskName $name -Confirm:$false}
+    }
+    exit $guestExit
 }catch{
     $state.Failure=$_.Exception.Message
     Publish 'UPGRADE_FAILED'
