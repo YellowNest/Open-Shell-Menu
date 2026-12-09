@@ -28,7 +28,7 @@ jobs:
           ROOT="$RUNNER_TEMP/issue2365"
           mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
           cp .github/tests/issue2365-target-install.bat "$ROOT/oem/install.bat"
-          cp .github/tests/issue2365-december-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
+          cp .github/tests/issue2365-target-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
           cp .github/tests/issue2365-classic-topology.ps1 "$ROOT/oem/issue2365-guest.ps1"
           cp .github/tests/modern-titlebar-probe.ps1 "$ROOT/oem/modern-titlebar-probe.ps1"
           export GUEST_SCRIPT="$ROOT/oem/issue2365-target-upgrade.ps1"

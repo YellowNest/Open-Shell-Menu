@@ -1,1 +1,4 @@
 2026-12-09: run 48175818536 failed before product testing because KB5135566 was not offered by Windows Update. Next experiment isolates the OldExplorer shell activation on known build 26300.10075, without installing Open-Shell or changing registry settings. Captures separate HWND/UIA snapshots and requires distinct window identities. This is a baseline topology experiment, not a reproduction of the December regression or a product fix. OldExplorer Program.cs uses the shell namespace launch followed by ShellWindows navigation from Public.
+
+
+2026-12-09: Run 48243018273 reached 26300.10075 but failed before topology capture because the workflow copied the December upgrade script instead of the baseline upgrade script. DISM returned 3010 and reboot reached the baseline; the subsequent KB5135566 search failed. Correct the copied script, retaining the exact 10075 host assertion. No topology or product conclusion can be drawn from this run. Evidence artifact 16257143201.
