@@ -986,7 +986,15 @@ public static class BandProbe {
     $existing=@($shell.Windows() | ForEach-Object {[long]$_.HWND})
     $publicUri=([Uri]($env:PUBLIC.TrimEnd('\')+'\')).AbsoluteUri.TrimEnd('/')
     $legacy=$null
-    Start-Process 'shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}\0\::{4336A54D-038B-4685-AB02-99BB52D3FB8B}' -Verb Open
+    # Start-Process interprets shell: as a PowerShell provider. Match OldExplorer's
+    # ProcessStartInfo exactly and let Windows ShellExecute resolve the namespace.
+    $startInfo=New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName='shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}\0\::{4336A54D-038B-4685-AB02-99BB52D3FB8B}'
+    $startInfo.UseShellExecute=$true
+    $startInfo.Verb='open'
+    $launch=[System.Diagnostics.Process]::Start($startInfo)
+    if($null -ne $launch){$launch.Dispose()}
+    Publish 'LEGACY_NAMESPACE_LAUNCHED'
     for($i=0;$i -lt 100 -and $null -eq $legacy;$i++){
         Start-Sleep -Milliseconds 200
         foreach($candidate in $shell.Windows()){
@@ -998,6 +1006,7 @@ public static class BandProbe {
         }
     }
     Require ($null -ne $legacy) 'Legacy shell namespace did not expose a new Public folder window'
+    Publish 'LEGACY_PUBLIC_WINDOW_FOUND'
     Snapshot $legacy 'legacy: initial Public folder'
     $legacyHwnd=[IntPtr][long]$legacy.HWND
     $legacy.Navigate($folder)
