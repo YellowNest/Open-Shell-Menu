@@ -1146,42 +1146,37 @@ public static class BandProbe {
     for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($standardHwnd);$i++){Start-Sleep -Milliseconds 250}
     Require (-not [BandProbe]::IsWindow($standardHwnd)) 'Standard window failed to close'
     Publish 'STANDARD_CAPTURED'
-    # Same shell namespace and navigation path as OldExplorer 2.1.3.
-    # No registry changes or third-party executables are required.
-    $existing=@($shell.Windows() | ForEach-Object {[long]$_.HWND})
-    $publicUri=([Uri]($env:PUBLIC.TrimEnd('\')+'\')).AbsoluteUri.TrimEnd('/')
+    # Use the actual upstream 2.1.3 release, with no default-shell changes.
+    $existing=@($shell.Windows()|ForEach-Object {[long]$_.HWND})
+    $archive=Join-Path $source 'OldExplorer-2.1.3.zip'
+    Require (Test-Path $archive) 'Original OldExplorer release absent'
+    $state.OldExplorerArchiveSHA256=(Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+    $releaseDir='C:\OEM\OldExplorer-2.1.3'
+    Expand-Archive -LiteralPath $archive -DestinationPath $releaseDir -Force
+    $executables=@(Get-ChildItem -LiteralPath $releaseDir -Recurse -File -Filter 'OldExplorer.exe')
+    Require ($executables.Count -eq 1) 'Expected exactly one OldExplorer.exe in official release'
+    $exe=$executables[0]
+    $state.OldExplorerFileVersion=$exe.VersionInfo.FileVersion
+    $state.OldExplorerExecutableSHA256=(Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $state.OldExplorerLaunchArguments=$folder
     $legacy=$null
-    # Start-Process interprets shell: as a PowerShell provider. Match OldExplorer's
-    # ProcessStartInfo exactly and let Windows ShellExecute resolve the namespace.
-    $startInfo=New-Object System.Diagnostics.ProcessStartInfo
-    $startInfo.FileName='shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}\0\::{4336A54D-038B-4685-AB02-99BB52D3FB8B}'
-    $startInfo.UseShellExecute=$true
-    $startInfo.Verb='open'
-    $launch=[System.Diagnostics.Process]::Start($startInfo)
-    if($null -ne $launch){$launch.Dispose()}
-    Publish 'LEGACY_NAMESPACE_LAUNCHED'
+    $expected=([Uri]($folder+'\')).AbsoluteUri.TrimEnd('/')
+    $launch=Start-Process -FilePath $exe.FullName -ArgumentList $folder -WorkingDirectory $exe.DirectoryName -PassThru
+    Require ($launch.WaitForExit(30000)) 'OldExplorer process did not exit'
+    $state.OldExplorerExit=$launch.ExitCode
+    Require ($launch.ExitCode -eq 0) 'OldExplorer exited with an error'
+    Publish 'ORIGINAL_OLDEXPLORER_LAUNCHED'
     for($i=0;$i -lt 100 -and $null -eq $legacy;$i++){
         Start-Sleep -Milliseconds 200
         foreach($candidate in $shell.Windows()){
             try{
-                if(([long]$candidate.HWND -notin $existing) -and ([string]$candidate.LocationURL).TrimEnd('/') -eq $publicUri){
-                    $legacy=$candidate;break
-                }
+                if(([long]$candidate.HWND -notin $existing) -and ([string]$candidate.LocationURL).TrimEnd('/') -eq $expected){$legacy=$candidate;break}
             }catch{}
         }
     }
-    Require ($null -ne $legacy) 'Legacy shell namespace did not expose a new Public folder window'
-    Publish 'LEGACY_PUBLIC_WINDOW_FOUND'
-    Snapshot $legacy 'legacy: initial Public folder'
+    Require ($null -ne $legacy) 'Original OldExplorer did not open the requested folder'
     $legacyHwnd=[IntPtr][long]$legacy.HWND
-    $legacy.Navigate($folder)
-    $expected=([Uri]($folder+'\')).AbsoluteUri.TrimEnd('/')
-    for($i=0;$i -lt 100;$i++){
-        if(([string]$legacy.LocationURL).TrimEnd('/') -eq $expected){break}
-        Start-Sleep -Milliseconds 200
-    }
-    Require (([string]$legacy.LocationURL).TrimEnd('/') -eq $expected) 'Legacy navigation did not reach target folder'
-    Require ([IntPtr][long]$legacy.HWND -eq $legacyHwnd) 'Legacy navigation replaced window'
+    Publish 'ORIGINAL_OLDEXPLORER_TARGET_FOUND'
     Start-Sleep -Seconds 12
     Snapshot $legacy 'legacy: automatic'
     try{
