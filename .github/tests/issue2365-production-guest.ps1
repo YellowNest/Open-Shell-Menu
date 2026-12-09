@@ -250,6 +250,76 @@ function TestLegacyDetailsPane($window,$shell) {
     $state.MetadataTest=$record
     Publish 'METADATA_TEST_RECORDED'
 }
+function TestRecentDocumentLocation {
+    $record=[ordered]@{Passed=$false;Cases=@()}
+    $link=$null
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class RecentLocationProbe {
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr ILCreateFromPath(string path);
+    [DllImport("shell32.dll")]
+    static extern void ILFree(IntPtr pidl);
+    [DllImport("shell32.dll")]
+    static extern int SHOpenFolderAndSelectItems(IntPtr pidl, uint count, IntPtr children, uint flags);
+    public static int Open(string path) {
+        IntPtr pidl=ILCreateFromPath(path);
+        if(pidl==IntPtr.Zero) throw new InvalidOperationException("Failed to parse test path");
+        try { return SHOpenFolderAndSelectItems(pidl,0,IntPtr.Zero,0); }
+        finally { ILFree(pidl); }
+    }
+}
+'@
+        $id=[Guid]::NewGuid().ToString('N')
+        $dir=Join-Path 'C:\OEM' ('RecentLocation-'+$id)
+        New-Item -ItemType Directory -Path $dir -Force|Out-Null
+        $file=Join-Path $dir 'document-probe.txt'
+        Set-Content -LiteralPath $file -Value 'Recent document location regression fixture' -Encoding UTF8
+        $recent=[Environment]::GetFolderPath('Recent')
+        Require (Test-Path -LiteralPath $recent -PathType Container) 'Recent folder missing'
+        $link=Join-Path $recent ('OpenShell-location-'+$id+'.lnk')
+        $wsh=New-Object -ComObject WScript.Shell
+        $shortcut=$wsh.CreateShortcut($link)
+        $shortcut.TargetPath=$file
+        $shortcut.WorkingDirectory=$dir
+        $shortcut.Save()
+        Require ($wsh.CreateShortcut($link).TargetPath -eq $file) 'Recent link target mismatch'
+        $record.Fixture=@{Recent=$recent;Link=$link;Target=$file}
+        $shell=New-Object -ComObject Shell.Application
+        foreach($kind in @('SHORTCUT_PIDL','TARGET_PIDL')){
+            $inputPath=if($kind -eq 'SHORTCUT_PIDL'){$link}else{$file}
+            $expectDir=if($kind -eq 'SHORTCUT_PIDL'){$recent}else{$dir}
+            $expectFile=if($kind -eq 'SHORTCUT_PIDL'){$link}else{$file}
+            $existing=@($shell.Windows()|ForEach-Object {[long]$_.HWND})
+            $result=[RecentLocationProbe]::Open($inputPath)
+            Require ($result -eq 0) ('Shell selection API failed: '+$result)
+            $selected=$null
+            $observed=@()
+            for($i=0;$i -lt 50;$i++){
+                Start-Sleep -Milliseconds 250
+                $observed=@()
+                foreach($window in $shell.Windows()){
+                    try{
+                        $path=[string]$window.Document.Folder.Self.Path
+                        $items=@($window.Document.SelectedItems()|ForEach-Object {[string]$_.Path})
+                        $observed+=@{Hwnd=[long]$window.HWND;Folder=$path;Selected=$items}
+                        if($path -eq $expectDir -and $items -contains $expectFile){$selected=$window;break}
+                    }catch{}
+                }
+                if($null -ne $selected){break}
+            }
+            $record.Cases+=@{Input=$kind;ExpectedFolder=$expectDir;ExpectedSelected=$expectFile;Observed=$observed;Passed=($null -ne $selected)}
+            if($null -ne $selected -and [long]$selected.HWND -notin $existing){$selected.Quit()}
+            Publish 'RECENT_LOCATION_CASE_RECORDED'
+        }
+        $record.Passed=(@($record.Cases|Where-Object {$_.Passed}).Count -eq 2)
+    }catch{$record.Error=$_.Exception.Message}
+    finally{if($link -and (Test-Path -LiteralPath $link)){Remove-Item -LiteralPath $link -Force}}
+    $state.RecentLocationTest=$record
+    Publish 'RECENT_LOCATION_RECORDED'
+}
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
     $raised=$false
@@ -1192,6 +1262,7 @@ public static class BandProbe {
     for($i=0;$i -lt 40 -and [BandProbe]::IsWindow($legacyHwnd);$i++){Start-Sleep -Milliseconds 250}
     Require (-not [BandProbe]::IsWindow($legacyHwnd)) 'Legacy window failed to close'
     Publish 'LEGACY_CAPTURED'
+    TestRecentDocumentLocation
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'

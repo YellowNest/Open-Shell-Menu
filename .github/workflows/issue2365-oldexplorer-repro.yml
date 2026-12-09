@@ -1,4 +1,4 @@
-name: Issue 2365 original OldExplorer 2.1.3 end-to-end regression
+name: Recent Documents Open Location shell API reproduction
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/issue-2365-original-oldexplorer
+      - research/recent-documents-location
     paths:
       - '.github/workflows/issue2365-oldexplorer-repro.yml'
       - '.github/tests/issue2365-production-guest.ps1'
@@ -243,6 +243,11 @@ jobs:
           assert len(r.get('OldExplorerExecutableSHA256',''))==64
           print('ORIGINAL_OLDEXPLORER_RELEASE_IDENTITY',r.get('OldExplorerFileVersion'),r['OldExplorerExecutableSHA256'])
           print('ORIGINAL_OLDEXPLORER_AND_EXPLORERPATCHER_METADATA_WRITE_PASS')
+          location=r.get('RecentLocationTest',{})
+          print('RECENT_DOCUMENT_LOCATION_RESULT',location)
+          assert location.get('Passed'),location
+          assert {c['Input'] for c in location['Cases']}=={'SHORTCUT_PIDL','TARGET_PIDL'}
+          print('RECENT_SHORTCUT_VERSUS_TARGET_SELECTION_REPRODUCED')
           PY
       - name: Collect evidence
         if: always()
