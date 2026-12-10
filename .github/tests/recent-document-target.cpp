@@ -59,8 +59,14 @@ static void testLink(const fs::path& base,const wchar_t* name)
 	require(input.value!=nullptr,"Link PIDL creation failed");
 	Pidl target(GetRecentDocumentTarget(input.value,true));
 	require(target.value!=nullptr,"Recent link target missing");
-	require(_wcsicmp(pathOf(target.value).c_str(),original.c_str())==0,"Resolved PIDL is not original document");
-	require(_wcsicmp(pathOf(input.value).c_str(),shortcut.c_str())==0,"Input PIDL changed");
+	const fs::path resolved=pathOf(target.value);
+	const fs::path unchanged=pathOf(input.value);
+	std::wcout<<L"EXPECTED_DOCUMENT="<<original.native()<<L"\nRESOLVED_DOCUMENT="<<resolved.native()
+		<<L"\nEXPECTED_SHORTCUT="<<shortcut.native()<<L"\nINPUT_PIDL="<<unchanged.native()<<std::endl;
+	// A Shell PIDL may spell the same file with an expanded short path.
+	// Compare file identities, not only the spelling of the path.
+	require(fs::equivalent(resolved,original),"Resolved PIDL is not original document");
+	require(fs::equivalent(unchanged,shortcut),"Input PIDL changed");
 	Pidl ordinary(GetRecentDocumentTarget(input.value,false));
 	require(!ordinary.value,"Ordinary shortcut must not be dereferenced");
 	Pidl direct(ILCreateFromPathW(original.c_str()));
