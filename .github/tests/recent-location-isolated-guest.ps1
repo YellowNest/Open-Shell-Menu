@@ -264,6 +264,20 @@ public static class RecentLocationProbe {
     static extern void ILFree(IntPtr pidl);
     [DllImport("shell32.dll")]
     static extern int SHOpenFolderAndSelectItems(IntPtr pidl, uint count, IntPtr children, uint flags);
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)]
+    public static extern void SHAddToRecentDocs(uint flags,[MarshalAs(UnmanagedType.LPWStr)] string path);
+    [DllImport("shell32.dll")]
+    static extern int SHGetNameFromIDList(IntPtr pidl,uint sigdn,out IntPtr text);
+    public static string DisplayName(string path) {
+        IntPtr pidl=ILCreateFromPath(path);
+        if(pidl==IntPtr.Zero) throw new InvalidOperationException("Failed to parse link");
+        IntPtr name=IntPtr.Zero;
+        try {
+            int hr=SHGetNameFromIDList(pidl,0,out name);
+            if(hr!=0) Marshal.ThrowExceptionForHR(hr);
+            return Marshal.PtrToStringUni(name);
+        } finally { if(name!=IntPtr.Zero) Marshal.FreeCoTaskMem(name); ILFree(pidl); }
+    }
     public static int Open(string path) {
         IntPtr pidl=ILCreateFromPath(path);
         if(pidl==IntPtr.Zero) throw new InvalidOperationException("Failed to parse test path");
@@ -314,20 +328,29 @@ public static class RecentLocationProbe {
             if($null -ne $selected -and [long]$selected.HWND -notin $existing){$selected.Quit()}
             Publish 'RECENT_LOCATION_CASE_RECORDED'
         }
-        # Use a fresh second target so a previous API selection cannot pass the UI test.
-        $id=[Guid]::NewGuid().ToString('N')
-        $dir=Join-Path 'C:\OEM' ('RecentUI-'+$id)
+        # Register a real recent document using the same shell mechanism as
+        # applications, rather than fabricating the shortcut for the menu.
+        $id=[Guid]::NewGuid().ToString('N').Substring(0,8)
+        $dir=Join-Path ([Environment]::GetFolderPath('MyDocuments')) ('RecentUI-'+$id)
         New-Item -ItemType Directory -Path $dir -Force|Out-Null
-        $name='OpenShell-location-'+$id
+        $name='OSRecent-'+$id
         $file=Join-Path $dir ($name+'.txt')
         Set-Content -LiteralPath $file -Value 'Independent UI selection fixture'
         Remove-Item -LiteralPath $link -Force
-        $link=Join-Path $recent ($name+'.lnk')
-        $shortcut=$wsh.CreateShortcut($link)
-        $shortcut.TargetPath=$file
-        $shortcut.WorkingDirectory=$dir
-        $shortcut.Save()
-        $record.UIFixture=@{Link=$link;Target=$file}
+        $link=$null
+        [RecentLocationProbe]::SHAddToRecentDocs(3,$file)
+        for($i=0;$i -lt 40 -and -not $link;$i++){
+            Start-Sleep -Milliseconds 250
+            foreach($candidate in Get-ChildItem -LiteralPath $recent -Filter '*.lnk' -Force){
+                try{if($wsh.CreateShortcut($candidate.FullName).TargetPath -eq $file){$link=$candidate.FullName;break}}catch{}
+            }
+        }
+        Require ([bool]$link) 'SHAddToRecentDocs did not create a shortcut for the test document'
+        $display=[RecentLocationProbe]::DisplayName($link)
+        $record.UIFixture=@{Link=$link;Target=$file;ShellDisplayName=$display;LinkAttributes=[string](Get-Item -LiteralPath $link -Force).Attributes;FileAttributes=[string](Get-Item -LiteralPath $file).Attributes;Source='SHAddToRecentDocs'}
+        $state.RecentLocationTest=$record
+        Publish 'NATIVE_RECENT_FIXTURE_CREATED'
+        Require ([IO.Path]::GetExtension($display) -ne '.lnk') 'Shell displays .lnk extension; Open-Shell filters this entry'
         foreach($w in $shell.Windows()){
             try{Require ([string]$w.Document.Folder.Self.Path -ne $dir) 'UI fixture folder already open'}catch{if($_.Exception.Message -eq 'UI fixture folder already open'){throw}}
         }
@@ -440,6 +463,7 @@ public static class RecentMenuNative {
             if(@($root.FindAll($children,$any)|Where-Object {$_.Current.ClassName -eq 'OpenShell.CMenuContainer' -and -not $_.Current.IsOffscreen}).Count -gt 0){break}
         }
         $record.TopWindows=@($root.FindAll($children,$any)|ForEach-Object {try{@{Name=$_.Current.Name;Class=$_.Current.ClassName;Offscreen=$_.Current.IsOffscreen;ProcessId=$_.Current.ProcessId}}catch{}})
+        $record.SettingsAfterDialog=@{Documents=(Get-ItemProperty $settings -ErrorAction SilentlyContinue).Documents;MaxRecentDocuments=(Get-ItemProperty $settings -ErrorAction SilentlyContinue).MaxRecentDocuments;MenuStyle=(Get-ItemProperty $settings -ErrorAction SilentlyContinue).MenuStyle}
         $state.RecentLocationTest=$record
         Publish 'START_MENU_INITIALIZED'
         function FindMenuItem([string[]]$names,[string]$className) {
@@ -501,7 +525,7 @@ public static class RecentMenuNative {
                 Require $opened 'Documents accessibility action did not execute'
                 $record.UIStage='RECENT_ITEM'
                 Publish 'DOCUMENTS_ACTION_INVOKED'
-                $item=FindMenuItem @($itemName,($itemName+'.txt')) 'OpenShell.CMenuContainer'
+                $item=FindMenuItem @($display,$itemName,$name,($name+'.txt')) 'OpenShell.CMenuContainer'
             }catch{
                 $record.MenuAttempts+=@{Attempt=$attempt;Error=$_.Exception.Message}
                 Start-Sleep -Seconds 1
