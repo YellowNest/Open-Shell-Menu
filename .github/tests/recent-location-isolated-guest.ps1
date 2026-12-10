@@ -289,16 +289,20 @@ public static class RecentLocationProbe {
         $id=[Guid]::NewGuid().ToString('N')
         $dir=Join-Path 'C:\OEM' ('RecentLocation-'+$id)
         New-Item -ItemType Directory -Path $dir -Force|Out-Null
-        $file=Join-Path $dir 'document-probe.txt'
+        $file=Join-Path $dir ('document-probe-'+$id+'.txt')
         Set-Content -LiteralPath $file -Value 'Recent document location regression fixture' -Encoding UTF8
         $recent=[Environment]::GetFolderPath('Recent')
         Require (Test-Path -LiteralPath $recent -PathType Container) 'Recent folder missing'
-        $link=Join-Path $recent ('OpenShell-location-'+$id+'.lnk')
         $wsh=New-Object -ComObject WScript.Shell
-        $shortcut=$wsh.CreateShortcut($link)
-        $shortcut.TargetPath=$file
-        $shortcut.WorkingDirectory=$dir
-        $shortcut.Save()
+        $link=$null
+        [RecentLocationProbe]::SHAddToRecentDocs(3,$file)
+        for($i=0;$i -lt 40 -and -not $link;$i++){
+            Start-Sleep -Milliseconds 250
+            foreach($candidate in Get-ChildItem -LiteralPath $recent -Filter '*.lnk' -Force){
+                try{if($wsh.CreateShortcut($candidate.FullName).TargetPath -eq $file){$link=$candidate.FullName;break}}catch{}
+            }
+        }
+        Require ([bool]$link) 'Native shell did not register the API probe document'
         Require ($wsh.CreateShortcut($link).TargetPath -eq $file) 'Recent link target mismatch'
         $record.Fixture=@{Recent=$recent;Link=$link;Target=$file}
         $shell=New-Object -ComObject Shell.Application
@@ -307,11 +311,15 @@ public static class RecentLocationProbe {
             $expectDir=if($kind -eq 'SHORTCUT_PIDL'){$recent}else{$dir}
             $expectFile=if($kind -eq 'SHORTCUT_PIDL'){$link}else{$file}
             $existing=@($shell.Windows()|ForEach-Object {[long]$_.HWND})
-            $result=[RecentLocationProbe]::Open($inputPath)
-            Require ($result -eq 0) ('Shell selection API failed: '+$result)
             $selected=$null
             $observed=@()
-            for($i=0;$i -lt 50;$i++){
+            $attempts=@()
+            for($i=0;$i -lt 120;$i++){
+                if($i % 40 -eq 0){
+                    $result=[RecentLocationProbe]::Open($inputPath)
+                    $attempts+=@{Poll=$i;HResult=$result}
+                    Require ($result -eq 0) ('Shell selection API failed: '+$result)
+                }
                 Start-Sleep -Milliseconds 250
                 $observed=@()
                 foreach($window in $shell.Windows()){
@@ -324,7 +332,7 @@ public static class RecentLocationProbe {
                 }
                 if($null -ne $selected){break}
             }
-            $record.Cases+=@{Input=$kind;ExpectedFolder=$expectDir;ExpectedSelected=$expectFile;Observed=$observed;Passed=($null -ne $selected)}
+            $record.Cases+=@{Input=$kind;ExpectedFolder=$expectDir;ExpectedSelected=$expectFile;Observed=$observed;Attempts=$attempts;Passed=($null -ne $selected)}
             if($null -ne $selected -and [long]$selected.HWND -notin $existing){$selected.Quit()}
             Publish 'RECENT_LOCATION_CASE_RECORDED'
         }

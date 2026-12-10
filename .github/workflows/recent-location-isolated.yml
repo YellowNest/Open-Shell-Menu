@@ -1,4 +1,4 @@
-name: Recent Documents final patched and unpatched UI regression (25H2)
+name: Recent Documents final patched and unpatched UI regression (26H2 pinned)
 
 permissions:
   contents: read
@@ -17,7 +17,7 @@ on:
 jobs:
   native-win11:
     runs-on: ubuntu-24.04
-    timeout-minutes: 125
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -90,6 +90,29 @@ jobs:
           printf '%s\n' "$EXPECTED_SELECTION" > "$ROOT/shared/expected-selection.txt"
           df -h "$ROOT"
           free -h
+          download_verified() {
+            local url="$1" target="$2" algorithm="$3" digest="$4"
+            local attempt actual
+            for attempt in 1 2 3 4 5; do
+              rm -f "$target.part"
+              echo "Download attempt $attempt: $(basename "$target")"
+              if curl --fail --location --silent --show-error --connect-timeout 30 \
+                --max-time 1200 --speed-limit 1024 --speed-time 90 \
+                --output "$target.part" "$url"; then
+                actual="$("${algorithm}sum" "$target.part" | cut -d ' ' -f1)"
+                if [[ "$actual" == "$digest" ]]; then
+                  mv "$target.part" "$target"
+                  return 0
+                fi
+                echo "Checksum mismatch for $(basename "$target"): $actual" >&2
+              fi
+              rm -f "$target.part"
+              if (( attempt < 5 )); then sleep "$((attempt * 10))"; fi
+            done
+            echo "Unable to download verified $(basename "$target")" >&2
+            return 1
+          }
+          download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
           image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
           sudo docker pull "$image"
           # Retry infrastructure only if Windows never published any guest report.
@@ -102,9 +125,9 @@ jobs:
             sudo docker run -d --name issue2365-win11 \
               --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
               -p 127.0.0.1:8006:8006 \
-              -e VERSION=11 -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+              -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
               -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
-              -v "$storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+              -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
               "$image"
             for i in $(seq 1 200); do
               if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
@@ -153,7 +176,7 @@ jobs:
             print('NATIVE_MENU_LOG',line)
           print('FAILURE',r.get('Failure'))
           assert r.get('Terminal') and r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
-          assert r['OS']['Build']==26200 and r['OS']['DisplayVersion']=='25H2',r['OS']
+          assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2',r['OS']
           from pathlib import Path
           assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
           t=r['RecentLocationTest']
@@ -162,7 +185,8 @@ jobs:
           assert t['Passed'] and t['UIStage']=='COMPLETE' and t['ExpectedSelection']==expected,t
           assert (t['UIPassed'] and not t['WrongShortcutSelected']) if expected=='target' else (t['WrongShortcutSelected'] and not t['UIPassed']),t
           assert t['Fixture']['Target']!=t['UIFixture']['Target'],t
-          print('RECENT_DOCUMENTS_UI_SELECTION_PASS_25H2' if expected=='target' else 'UNPATCHED_RECENT_DOCUMENTS_WRONG_SHORTCUT_SELECTION_REPRODUCED_25H2')
+          assert any("command='opencontaining'" in line for line in t.get('NativeMenuLog',[])), 'Native command invocation not recorded'
+          print('RECENT_DOCUMENTS_UI_SELECTION_PASS_26H2' if expected=='target' else 'UNPATCHED_RECENT_DOCUMENTS_WRONG_SHORTCUT_SELECTION_REPRODUCED_26H2')
           PY
       - name: Collect evidence
         if: always()
