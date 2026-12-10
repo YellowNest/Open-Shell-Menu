@@ -195,7 +195,7 @@ jobs:
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
           print('ALIGNMENT_RESULTS',alignment)
-          assert len(alignment)==(9 if r['Movable'] else 6) and all(t['Passed'] for t in alignment),alignment
+          assert len(alignment)==(10 if r['Movable'] else 6) and all(t['Passed'] for t in alignment),alignment
           assert r['Movable']==bool(int(os.environ['EXPECTED_MOVABLE']))
           drag=r['DragTests']
           print('DRAG_RESULTS',drag)
@@ -208,7 +208,13 @@ jobs:
           else:
               assert not r.get('DragCancellation'),r.get('DragCancellation')
           divider=r['DividerTests']
-          assert len(divider)==2 and all(t['Passed'] and t['Dark']==bool(int(os.environ['EXPECTED_DARK'])) for t in divider),divider
+          assert len(divider)==6 and all(t['Passed'] and t['DPI']>0 and t['Dark']==bool(int(os.environ['EXPECTED_DARK'])) for t in divider),divider
+          if r['Movable']:
+              restart=r['RestartPosition']
+              assert restart['Passed'] and restart['Before']==restart['After']==restart['Expected'] and restart['OldShellPID']!=restart['NewShellPID'],restart
+              print('EXPLORER_RESTART_POSITION_PASS',restart)
+          else:
+              assert not r.get('RestartPosition'),r.get('RestartPosition')
           print('TOOLBAR_DIVIDER_PIXEL_PASS',divider)
           assert all(t['RightAlign']==r['RightAlign'] for t in alignment),alignment
           print('ALTERNATE_TOOLBAR_ALIGNMENT_PASS')

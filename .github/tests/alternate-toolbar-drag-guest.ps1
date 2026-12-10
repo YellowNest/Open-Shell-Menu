@@ -154,7 +154,9 @@ function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
         $pixels+=@([BandProbe]::ScreenPixel($x,($bounds.Bottom-1)))
     }
     $passed=(@($pixels|Where-Object {$_ -ne $expected}).Count -eq 0)
-    $state.DividerTests+=@{Label=$label;Dark=$dark;Expected=$expected;Pixels=$pixels;Passed=$passed}
+    $dpi=[BandProbe]::GetDpiForWindow($toolbar)
+    Require ($dpi -gt 0) 'Cannot determine actual toolbar DPI'
+    $state.DividerTests+=@{Label=$label;Dark=$dark;DPI=$dpi;Expected=$expected;Pixels=$pixels;Passed=$passed}
     Publish 'DIVIDER_RECORDED'
     Require $passed ('Unexpected divider pixels: '+$label)
 }
@@ -327,6 +329,7 @@ function TestResize($window,[string]$folder) {
             if($visible.Count -eq 1){
                 $l=$visible[0]
                 CheckToolbarAlignment $l ($folder+': '+$mode)
+                TestToolbarDivider $l $top ($folder+': '+$mode+' DIVIDER')
                 $check.Toolbar=$l.Toolbar.Handle
                 $check.HostWidth=$l.Host.Right-$l.Host.Left
                 $check.ToolbarWidth=$l.Toolbar.Right-$l.Toolbar.Left
@@ -543,6 +546,52 @@ function TestTabs($window) {
     $state.TabTests+=@($record)
     Publish 'TAB_TEST_RECORDED'
 }
+function TestPositionAfterExplorerRestart {
+    $record=[ordered]@{Passed=$false;Expected=$state.ExpectedPosition;OldShellPID=0;NewShellPID=0}
+    $state.RestartPosition=$record
+    $path='HKCU:\Software\OpenShell\ClassicExplorer'
+    $saved=(Get-ItemProperty $path -Name AlternateToolbarPosition).AlternateToolbarPosition
+    Require ($saved -eq $record.Expected) 'Unexpected position before Explorer restart'
+    $record.Before=$saved
+    $tray=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
+    $oldPid=[uint32]0
+    [void][BandProbe]::GetWindowThreadProcessId($tray,[ref]$oldPid)
+    Require ($oldPid -ne 0) 'Cannot identify Explorer shell before restart'
+    $record.OldShellPID=$oldPid
+    $sessionId=(Get-Process -Id $PID).SessionId
+    $old=@(Get-Process explorer -ErrorAction SilentlyContinue | Where-Object {$_.SessionId -eq $sessionId})
+    Require ($old.Count -gt 0) 'No Explorer process to restart'
+    $old | Stop-Process -Force
+    foreach($process in $old){Require ($process.WaitForExit(10000)) 'Previous Explorer process survived restart'}
+    Start-Process explorer.exe
+    $newPid=[uint32]0
+    for($i=0;$i -lt 40;$i++){
+        $tray=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
+        if($tray -ne [IntPtr]::Zero){
+            [void][BandProbe]::GetWindowThreadProcessId($tray,[ref]$newPid)
+            if($newPid -ne 0 -and $newPid -ne $oldPid){break}
+        }
+        Start-Sleep -Seconds 2
+    }
+    Require ($newPid -ne 0 -and $newPid -ne $oldPid) 'New Explorer shell was not verified'
+    $record.NewShellPID=$newPid
+    $newShell=New-Object -ComObject Shell.Application
+    $reopened=WaitFolder $newShell 'C:\Windows'
+    Start-Sleep -Seconds 12
+    try{[void]$reopened.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)}catch{}
+    Start-Sleep -Seconds 12
+    Snapshot $reopened 'RESTART POSITION' $true
+    $sample=$state.ResizeSnapshots[-1]
+    Require ($old.Id -notcontains $sample.ExplorerPid) 'Reopened folder belongs to a previous Explorer process'
+    $layout=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layout.Count -eq 1) 'Expected one alternate toolbar after restart'
+    CheckToolbarAlignment $layout[0] 'RESTART POSITION'
+    $record.FolderPID=$sample.ExplorerPid
+    $record.After=(Get-ItemProperty $path -Name AlternateToolbarPosition).AlternateToolbarPosition
+    Require ($record.After -eq $record.Before) 'Restart modified persisted position'
+    $record.Passed=$true
+    Publish 'RESTART_POSITION_PASS'
+}
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -581,6 +630,7 @@ public static class BandProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Point {public int X,Y;}
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     public static IntPtr Hit(int x,int y) {return WindowFromPoint(new Point {X=x,Y=y});}
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool IsProcessDPIAware();
     [DllImport("user32.dll",SetLastError=true)] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -805,6 +855,7 @@ public static class BandProbe {
     }
     TestHistory $window
     TestTabs $window
+    if($state.Movable){TestPositionAfterExplorerRestart}
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'
