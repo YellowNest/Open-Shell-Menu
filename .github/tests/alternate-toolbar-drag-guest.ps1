@@ -146,6 +146,7 @@ function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
     Require ($bounds.Bottom-1 -eq $layout.Toolbar.Bottom) 'Unexpected divider row'
     $theme=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction SilentlyContinue
     $dark=($null -ne $theme -and $theme.AppsUseLightTheme -eq 0)
+    Require ($dark -eq $state.Dark) 'Unexpected configured Windows theme'
     $expected=if($dark){0x003A3A3A}else{[BandProbe]::GetSysColor(22)}
     $pixels=@()
     foreach($fraction in @(0.25,0.5,0.75)){
@@ -750,8 +751,13 @@ public static class BandProbe {
     $state.AlignmentTests=@()
     $state.DragTests=@()
     $state.DividerTests=@()
-    $state.Movable=$state.RightAlign
-    $state.ExpectedPosition=1000
+    $state.Movable=([int](Get-Content ($source+'movable.txt') -TotalCount 1).Trim() -eq 1)
+    $state.Dark=([int](Get-Content ($source+'dark.txt') -TotalCount 1).Trim() -eq 1)
+    $state.ExpectedPosition=if($state.RightAlign){1000}else{0}
+    $personalize='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+    New-Item -Path $personalize -Force|Out-Null
+    New-ItemProperty -Path $personalize -Name AppsUseLightTheme -PropertyType DWord -Value ([int](-not $state.Dark)) -Force|Out-Null
+    New-ItemProperty -Path $personalize -Name SystemUsesLightTheme -PropertyType DWord -Value ([int](-not $state.Dark)) -Force|Out-Null
     New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$state.Movable) -Force|Out-Null
     Remove-ItemProperty -Path 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
     New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value ([int]$state.RightAlign) -Force|Out-Null
