@@ -137,6 +137,26 @@ function CheckToolbarAlignment($layout,[string]$label) {
     Publish 'ALIGNMENT_RECORDED'
     Require $passed ('Unexpected toolbar button alignment: '+$label)
 }
+function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
+    ActivateTestExplorer $top
+    $toolbar=[IntPtr][long]$layout.Toolbar.Handle
+    $wrapper=[BandProbe]::GetParent($toolbar)
+    $bounds=New-Object 'BandProbe+Rect'
+    Require ([BandProbe]::GetWindowRect($wrapper,[ref]$bounds)) 'Cannot read divider bounds'
+    Require ($bounds.Bottom-1 -eq $layout.Toolbar.Bottom) 'Unexpected divider row'
+    $theme=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction SilentlyContinue
+    $dark=($null -ne $theme -and $theme.AppsUseLightTheme -eq 0)
+    $expected=if($dark){0x003A3A3A}else{[BandProbe]::GetSysColor(22)}
+    $pixels=@()
+    foreach($fraction in @(0.25,0.5,0.75)){
+        $x=$bounds.Left+[int][Math]::Floor(($bounds.Right-$bounds.Left)*$fraction)
+        $pixels+=@([BandProbe]::ScreenPixel($x,($bounds.Bottom-1)))
+    }
+    $passed=(@($pixels|Where-Object {$_ -ne $expected}).Count -eq 0)
+    $state.DividerTests+=@{Label=$label;Dark=$dark;Expected=$expected;Pixels=$pixels;Passed=$passed}
+    Publish 'DIVIDER_RECORDED'
+    Require $passed ('Unexpected divider pixels: '+$label)
+}
 function TestToolbarDrag($layout,[IntPtr]$top,[int]$position,[switch]$Cancel) {
     $toolbar=[IntPtr][long]$layout.Toolbar.Handle
     $grip=[BandProbe]::GetDlgItem($toolbar,0x6E01)
@@ -606,6 +626,19 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
+    [DllImport("user32.dll")] public static extern uint GetSysColor(int index);
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
+    [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc,int x,int y);
+    public static uint ScreenPixel(int x,int y) {
+        IntPtr dc=GetDC(IntPtr.Zero);
+        if(dc==IntPtr.Zero) throw new InvalidOperationException("Screen DC unavailable");
+        try {
+            uint pixel=GetPixel(dc,x,y);
+            if(pixel==0xFFFFFFFFu) throw new InvalidOperationException("Screen pixel unavailable");
+            return pixel;
+        } finally { ReleaseDC(IntPtr.Zero,dc); }
+    }
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
     [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
     [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
@@ -716,6 +749,7 @@ public static class BandProbe {
     $state.RightAlign=([int](Get-Content ($source+'alignment.txt') -TotalCount 1).Trim() -eq 1)
     $state.AlignmentTests=@()
     $state.DragTests=@()
+    $state.DividerTests=@()
     $state.Movable=$state.RightAlign
     $state.ExpectedPosition=1000
     New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$state.Movable) -Force|Out-Null
@@ -753,6 +787,7 @@ public static class BandProbe {
         $alignmentLayout=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
         Require ($alignmentLayout.Count -eq 1) 'Expected exactly one toolbar before alignment check'
         CheckToolbarAlignment $alignmentLayout[0] ($folder+': INITIAL')
+        TestToolbarDivider $alignmentLayout[0] ([IntPtr][long]$window.HWND) ($folder+': DIVIDER')
         if($state.Movable -and $folder -eq 'C:\Windows'){
             foreach($position in @(0,1000,400)){
                 TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) $position

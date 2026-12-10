@@ -1594,7 +1594,17 @@ static LRESULT CALLBACK AlternateBandDividerProc( HWND hWnd, UINT uMsg, WPARAM w
 		{
 			rc.top=rc.bottom-1;
 			CBandWindow *band=(CBandWindow*)dwRefData;
-			HBRUSH brush=ShouldAppsUseDarkMode()?band->GetDarkBorderBrush():NULL;
+			HIGHCONTRAST contrast={sizeof(contrast)};
+			bool highContrast=SystemParametersInfo(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0) &&
+				(contrast.dwFlags&HCF_HIGHCONTRASTON);
+			HBRUSH brush=NULL;
+			if (highContrast)
+				brush=GetSysColorBrush(COLOR_WINDOWTEXT);
+			else if (ShouldAppsUseDarkMode())
+				brush=band->GetDarkBorderBrush();
+			else
+				// Use the lighter system edge color for the independent toolbar row.
+				brush=GetSysColorBrush(COLOR_3DLIGHT);
 			if (!brush) brush=GetSysColorBrush(COLOR_3DSHADOW);
 			FillRect(dc,&rc,brush);
 		}
