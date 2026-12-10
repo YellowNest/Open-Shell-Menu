@@ -2318,6 +2318,7 @@ void CMenuContainer::InitItems( void )
 		return;
 	}
 
+	LOG_MENU(LOG_OPEN,L"Recent probe: options=0x%08X documents=%d max=%d",(unsigned)m_Options,(m_Options&CONTAINER_DOCUMENTS)!=0,s_MaxRecentDocuments);
 	if ((m_Options&CONTAINER_DOCUMENTS) && s_MaxRecentDocuments>0) // create the recent documents list
 	{
 		Assert(m_Path1[0] && !m_Path2[0]);
@@ -2326,8 +2327,9 @@ void CMenuContainer::InitItems( void )
 
 		// with many recent files it takes a long time to go through the IShellFolder enumeration
 		// so use FindFirstFile directly
-		wchar_t recentPath[_MAX_PATH];
-		SHGetPathFromIDList(m_Path1[0],recentPath);
+		wchar_t recentPath[_MAX_PATH]={};
+		BOOL recentPathOK=SHGetPathFromIDList(m_Path1[0],recentPath);
+		LOG_MENU(LOG_OPEN,L"Recent probe: pathOK=%d path='%s' max=%d",recentPathOK,recentPath,s_MaxRecentDocuments);
 		wchar_t find[_MAX_PATH];
 		Sprintf(find,_countof(find),L"%s\\*.lnk",recentPath);
 
@@ -2348,6 +2350,7 @@ void CMenuContainer::InitItems( void )
 			}
 		}
 
+		LOG_MENU(LOG_OPEN,L"Recent probe: enumerated=%d",(int)docs.size());
 		// sort by time
 		std::sort(docs.begin(),docs.end());
 
@@ -2361,9 +2364,12 @@ void CMenuContainer::InitItems( void )
 				// go through the items until we find s_MaxRecentDocuments documents
 				for (std::vector<Document>::const_iterator it=docs.begin();it!=docs.end();++it)
 				{
-					wchar_t path[_MAX_PATH];
+					wchar_t path[_MAX_PATH]={};
 					// find the target of the lnk file
-					if (SUCCEEDED(pFile->Load(it->name,STGM_READ)) && SUCCEEDED(pLink->GetPath(path,_countof(path),&data,0)))
+					HRESULT loadHR=pFile->Load(it->name,STGM_READ);
+					HRESULT pathHR=SUCCEEDED(loadHR)?pLink->GetPath(path,_countof(path),&data,0):E_FAIL;
+					LOG_MENU(LOG_OPEN,L"Recent probe: link='%s' load=0x%08X pathHR=0x%08X target='%s' attributes=0x%08X",(const wchar_t*)it->name,(unsigned)loadHR,(unsigned)pathHR,path,(unsigned)data.dwFileAttributes);
+					if (SUCCEEDED(loadHR) && SUCCEEDED(pathHR))
 					{
 						// check if it is link to a file or directory
 						if (path[0] && !(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY))
@@ -2374,6 +2380,7 @@ void CMenuContainer::InitItems( void )
 							CComString pName;
 							if (pidl && SUCCEEDED(SHCreateItemFromIDList(pidl,IID_IShellItem,(void**)&pItem)) && SUCCEEDED(pItem->GetDisplayName(SIGDN_NORMALDISPLAY,&pName)))
 							{
+								LOG_MENU(LOG_OPEN,L"Recent probe: display='%s'",(const wchar_t*)pName);
 								if (_wcsicmp(PathFindExtension(pName),L".lnk")==0)
 									continue;
 								MenuItem item(MENU_NO);
@@ -2383,6 +2390,7 @@ void CMenuContainer::InitItems( void )
 
 								m_Items.push_back(item);
 								count++;
+								LOG_MENU(LOG_OPEN,L"Recent probe: accepted=%d",(int)count);
 								if ((int)count>=s_MaxRecentDocuments) break;
 							}
 						}

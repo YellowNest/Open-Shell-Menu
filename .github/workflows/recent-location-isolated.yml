@@ -1,0 +1,179 @@
+name: Recent Documents diagnostic integration (25H2)
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - research/recent-documents-ui-diagnostics
+    paths:
+      - '.github/workflows/recent-location-isolated.yml'
+      - '.github/tests/recent-location-isolated-guest.ps1'
+      - '.github/tests/recent-location-isolated-install.bat'
+  workflow_dispatch:
+
+jobs:
+  build-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - name: Record installer and source identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
+          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
+          $dir=$installers[0].Directory.FullName
+          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
+          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: issue2365-oldexplorer-baseline-setup
+          path: |
+            Src/Setup/Final/OpenShellSetup*.exe
+            Src/Setup/Final/installer.sha256
+            Src/Setup/Final/source.sha
+          if-no-files-found: error
+          retention-days: 7
+  native-win11:
+    needs: build-candidate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/recent-location-isolated-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/recent-location-isolated-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - uses: actions/download-artifact@v8
+        with:
+          name: issue2365-oldexplorer-baseline-setup
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Run Explorer activation probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$(git rev-parse HEAD)"
+          expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
+          actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
+          df -h "$ROOT"
+          free -h
+          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+          sudo docker pull "$image"
+          PASS="$(openssl rand -hex 16)"
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION=11 -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            "$image"
+          for i in $(seq 1 400); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
+              ls -lah "$ROOT/shared"
+              df -h "$ROOT"
+              sudo docker stats --no-stream issue2365-win11 || true
+              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
+              if test -f "$ROOT/shared/issue2365-report.json"; then
+                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
+              fi
+            fi
+            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
+              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
+              sudo docker inspect -f '{{json .State}}' issue2365-win11
+              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
+              exit 3
+            fi
+            sleep 15
+          done
+          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          print('OS',r.get('OS'))
+          print('RECENT_DOCUMENT_LOCATION_RESULT',r.get('RecentLocationTest'))
+          for line in (r.get('RecentLocationTest') or {}).get('NativeMenuLog',[]):
+            print('NATIVE_MENU_LOG',line)
+          print('FAILURE',r.get('Failure'))
+          assert r.get('Terminal') and r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert r['OS']['Build']==26200 and r['OS']['DisplayVersion']=='25H2',r['OS']
+          from pathlib import Path
+          assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
+          t=r['RecentLocationTest']
+          assert t['Passed'] and t['UIPassed'] and t['UIStage']=='COMPLETE',t
+          assert t['Fixture']['Target']!=t['UIFixture']['Target'],t
+          print('RECENT_DOCUMENTS_UI_SELECTION_PASS_25H2')
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.png "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/StartMenuLog.txt" "$ROOT/evidence/" 2>/dev/null || true
+          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
+          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: issue2365-production-regression-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
