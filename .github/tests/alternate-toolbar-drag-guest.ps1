@@ -166,7 +166,20 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position) {
         }
     }finally{[BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
     Start-Sleep -Milliseconds 500
-    $saved=(Get-ItemProperty 'HKCU:\Software\OpenShell\ClassicExplorer\Settings' -Name AlternateToolbarPosition).AlternateToolbarPosition
+    # Runtime layout state uses GetSettingsRegPath(), which is the component
+    # root; configurable settings themselves are stored in its Settings child.
+    $saved=$null
+    for($i=0;$i -lt 20;$i++){
+        $stored=Get-ItemProperty 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
+        if($null -ne $stored){$saved=$stored.AlternateToolbarPosition;break}
+        Start-Sleep -Milliseconds 100
+    }
+    $after=New-Object 'BandProbe+Rect'
+    [void][BandProbe]::GetWindowRect($grip,[ref]$after)
+    $state.DragObservation=@{Target=$position;Saved=$saved;BeforeLeft=$g.Left;AfterLeft=$after.Left;ExpectedLeft=($target-$grab);Grip=$grip.ToInt64()}
+    Publish 'DRAG_POSITION_OBSERVED'
+    Require ($null -ne $saved) 'Mouse drag did not persist AlternateToolbarPosition at the component root'
+    Require ([Math]::Abs($after.Left-($target-$grab)) -le 3) 'Actual grip did not move to the requested screen position'
     Require ([Math]::Abs($saved-$position) -le 4) 'Drag position was not persisted'
     $state.ExpectedPosition=$saved
     CheckToolbarAlignment $layout ('DRAG '+$position)
@@ -686,7 +699,7 @@ public static class BandProbe {
     $state.Movable=$state.RightAlign
     $state.ExpectedPosition=1000
     New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$state.Movable) -Force|Out-Null
-    Remove-ItemProperty -Path $settings -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
     New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value ([int]$state.RightAlign) -Force|Out-Null
     $since=Get-Date
     Publish 'RESTARTING_EXPLORER'
