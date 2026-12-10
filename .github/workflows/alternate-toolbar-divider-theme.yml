@@ -1,0 +1,247 @@
+name: Native divider theme and adjacent border diagnostics
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - research/alternate-toolbar-alignment
+    paths:
+      - '.github/workflows/alternate-toolbar-divider-theme.yml'
+      - '.github/tests/issue2365-target-install.bat'
+      - '.github/tests/issue2365-target-upgrade.ps1'
+      - '.github/tests/alternate-toolbar-divider-theme-guest.ps1'
+  workflow_dispatch:
+
+jobs:
+  native-win11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      matrix:
+        dark: [0, 1]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/issue2365-target-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/issue2365-target-upgrade.ps1 "$ROOT/oem/issue2365-target-upgrade.ps1"
+          cp .github/tests/alternate-toolbar-divider-theme-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-target-upgrade.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - name: Verify exact tested source and installer
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=d06be73179dc8717dfc604a7c3dd885e6764d9bb
+          git diff --exit-code "$expected" HEAD -- Src/
+          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16429602214 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:c15999147fc2e4e3b3a0af2580240688f47fa8a9f111edb2fe65a5b727989667 false"
+      - uses: actions/download-artifact@v8
+        with:
+          name: alternate-toolbar-alignment-setup
+          repository: YellowNest/Open-Shell-Menu
+          run-id: 48594969204
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Confirm candidate source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "d06be73179dc8717dfc604a7c3dd885e6764d9bb"
+          echo "CANDIDATE_BUILD_SHA=d06be73179dc8717dfc604a7c3dd885e6764d9bb"
+      - name: Download verified 26H2 media and servicing packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          # curl's default retry policy excludes partial transfers (exit 18).
+          # Use bounded fresh attempts, and publish only verified files.
+          download_verified() {
+            local url="$1" target="$2" algorithm="$3" digest="$4"
+            local attempt actual
+            for attempt in 1 2 3 4 5; do
+              rm -f "$target.part"
+              echo "Download attempt $attempt: $(basename "$target")"
+              if curl --fail --location --silent --show-error --connect-timeout 30 \
+                --max-time 1200 --speed-limit 1024 --speed-time 90 \
+                --output "$target.part" "$url"; then
+                actual="$("${algorithm}sum" "$target.part" | cut -d ' ' -f1)"
+                if [[ "$actual" == "$digest" ]]; then
+                  mv "$target.part" "$target"
+                  return 0
+                fi
+                echo "Checksum mismatch for $(basename "$target"): $actual" >&2
+              fi
+              rm -f "$target.part"
+              if (( attempt < 5 )); then sleep "$((attempt * 10))"; fi
+            done
+            echo "Unable to download verified $(basename "$target")" >&2
+            return 1
+          }
+          download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
+          mkdir -p "$ROOT/shared/packages"
+          cd "$ROOT/shared/packages"
+          download_verified 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/d8b7f92b-bd35-4b4c-96e5-46ce984b31e0/public/windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu' windows11.0-kb5043080-x64_953449672073f8fb99badb4cc6d5d7849b9c83e8.msu sha1 953449672073f8fb99badb4cc6d5d7849b9c83e8
+          download_verified 'https://catalog.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/bc04a60a-d5af-48ed-92e6-6b6192fa7869/public/windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu' windows11.0-kb5135566-x64_3252a3d27b5f97cc344b68f79473bc2e82cac65d.msu sha1 3252a3d27b5f97cc344b68f79473bc2e82cac65d
+          touch ready.txt
+          curl --fail --location --retry 4 --retry-all-errors --connect-timeout 30 --max-time 120 --output "$ROOT/shared/OldExplorer-2.1.3.zip" 'https://github.com/LesFerch/OldExplorer/releases/download/2.1.3/OldExplorer.zip'
+          test "$(stat -c %s "$ROOT/shared/OldExplorer-2.1.3.zip")" = 27123
+          unzip -t "$ROOT/shared/OldExplorer-2.1.3.zip"
+          sha256sum "$ROOT/shared/OldExplorer-2.1.3.zip" | cut -d ' ' -f1 > "$ROOT/shared/oldexplorer.sha256"
+          download_verified 'https://github.com/valinet/ExplorerPatcher/releases/download/26100.9711.71.3/ep_setup.exe' "$ROOT/shared/ep_setup.exe" sha256 25de01dfb87fb98f7b41ed64e079db9d5e827f57032a307375182bbc5c6e03cc
+      - name: Run Explorer activation probe
+        shell: bash
+        env:
+          DARK_THEME: ${{ matrix.dark }}
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
+          actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
+          printf '%s\n' "$DARK_THEME" > "$ROOT/shared/dark-theme.txt"
+          df -h "$ROOT"
+          free -h
+          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+          sudo docker pull "$image"
+          PASS="$(openssl rand -hex 16)"
+          sudo docker run -d --name issue2365-win11 \
+            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+            -p 127.0.0.1:8006:8006 \
+            -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+            -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            "$image"
+          for i in $(seq 1 400); do
+            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+            then break; fi
+            if (( i % 8 == 0 )); then
+              echo "GUEST_POLL=$i"
+              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
+              ls -lah "$ROOT/shared"
+              df -h "$ROOT"
+              sudo docker stats --no-stream issue2365-win11 || true
+              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
+              if test -f "$ROOT/shared/issue2365-report.json"; then
+                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
+              fi
+            fi
+            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
+              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
+              sudo docker inspect -f '{{json .State}}' issue2365-win11
+              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
+              exit 3
+            fi
+            sleep 15
+          done
+          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          assert r.get('Terminal') is True, 'Guest did not complete'
+          assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert r['OS']['Build']==26300 and r['OS']['UBR']==10248,r['OS']
+          from pathlib import Path
+          assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
+          assert r.get('MarkerAbsent') is True
+          assert r.get('CrashQueryStatus')=='COMPLETE' and not r.get('CrashEvents'), r.get('CrashEvents')
+          snaps={x['Label']:x for x in r['Snapshots']}
+          assert set(snaps)=={'standard: automatic','standard: explicit','legacy: automatic','legacy: explicit'},list(snaps)
+          def bars(s):
+              return [x for x in s['ConfirmedToolbars'] if x['Visible'] and x['Right']>x['Left'] and x['Bottom']>x['Top']]
+          for label, snap in snaps.items():
+              print('SNAPSHOT',label,'toolbar_count',len(bars(snap)),'modules',snap['ClassicExplorerModules'])
+              print('WINDOW_TREE',snap['Children'])
+          for label in ('standard: automatic','standard: explicit','legacy: automatic','legacy: explicit'):
+              snap=snaps[label]
+              assert len(bars(snap))==1, (label,'expected exactly one toolbar')
+              assert len(snap['BandWindows'])==1,(label,'unexpected band count')
+              assert len(snap['AlternateLayout'])==1,(label,'unexpected layout count')
+              layout=snap['AlternateLayout'][0]
+              assert layout['FitsHost'] and layout['SeparateFromContent'],(label,layout)
+          for label in ('legacy: automatic','legacy: explicit'):
+              classes={x['Class'] for x in snaps[label]['Children']}
+              assert {'ReBarWindow32','UIRibbonCommandBarDock','ShellTabWindowClass'}<=classes,(label,'legacy layout not reproduced')
+          assert len(r['NavigationTests'])==2 and all(t['Passed'] and t['InputMode']=='MOUSE' and t['After']=='C:\\' for t in r['NavigationTests']),r['NavigationTests']
+          assert len(r['ResizeTests'])==2 and all(t['Passed'] for t in r['ResizeTests']),r['ResizeTests']
+          assert r.get('ExplorerPatcherSHA256')=='25de01dfb87fb98f7b41ed64e079db9d5e827f57032a307375182bbc5c6e03cc'
+          assert r.get('ExplorerPatcherExit')==0 and r.get('ExplorerPatcherCommandUI')==0
+          for label in ('standard: automatic','legacy: automatic'):
+              assert snaps[label].get('ExplorerPatcherModules'),(label,'ExplorerPatcher not confirmed loaded')
+          print('STANDARD_AND_LEGACY_LAYOUT_NAVIGATION_RESIZE_PASS_WITH_EXPLORERPATCHER')
+          metadata=r.get('MetadataTest',{})
+          print('METADATA_RESULT',metadata)
+          assert metadata.get('Passed') and metadata.get('After')==metadata.get('Expected')=='OpenShell Metadata Regression',metadata
+          assert metadata.get('CopyTitle')==metadata['Expected'] and metadata.get('BeforeHash')!=metadata.get('AfterHash'),metadata
+          assert metadata.get('SaveMethod')=='UIA',metadata
+          assert r.get('OldExplorerExit')==0 and r.get('OldExplorerLaunchArguments')=='C:\\Windows'
+          assert r.get('OldExplorerArchiveSHA256')==Path(sys.argv[1]).with_name('oldexplorer.sha256').read_text().strip()
+          assert len(r.get('OldExplorerExecutableSHA256',''))==64
+          print('ORIGINAL_OLDEXPLORER_RELEASE_IDENTITY',r.get('OldExplorerFileVersion'),r['OldExplorerExecutableSHA256'])
+          print('ORIGINAL_OLDEXPLORER_AND_EXPLORERPATCHER_METADATA_WRITE_PASS')
+          dividers=r.get('DividerTests',[])
+          print('DIVIDER_PIXEL_RESULTS',dividers)
+          assert len(dividers)==6 and all(x['Passed'] and x['Height']==1 for x in dividers),dividers
+          import os
+          assert r['DarkTheme']==bool(int(os.environ['DARK_THEME']))
+          alignment=r['AlignmentTests']
+          print('LEGACY_ALIGNMENT_RESULTS',alignment)
+          assert len(alignment)==6 and all(x['Passed'] and x['EdgeGap']==0 for x in alignment),alignment
+          print('LEGACY_RIGHT_ALIGNMENT_PASS_KB5135566')
+          samples=r['DividerThemeDiagnostics']
+          assert len(samples)==2 and all(s['ThemeColors'] for s in samples),samples
+          for sample in samples:
+              print('NATIVE_DIVIDER_THEME',sample)
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"resize-*.bmp "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"metadata-pane.png "$ROOT/evidence/" 2>/dev/null || true
+          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
+          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: alternate-toolbar-divider-theme-${{ matrix.dark }}-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
