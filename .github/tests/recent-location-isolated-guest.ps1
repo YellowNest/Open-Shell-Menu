@@ -394,7 +394,61 @@ public static class RecentMenuNative {
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromPoint(Point point,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc,[MarshalAs(UnmanagedType.Struct)] out object child);
     [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; public Point(int x,int y){X=x;Y=y;} }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid,ref GuiThreadInfo info);
+    [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+        public uint Size,Flags;
+        public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret;
+        public Rect CaretRect;
+    }
+    [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr menu,uint index,System.Text.StringBuilder text,int max,uint flags);
+    [DllImport("user32.dll")] static extern bool GetMenuItemRect(IntPtr hwnd,IntPtr menu,uint index,out Rect rect);
     public static string[] LastScan;
+    public static string[] LastPopupScan;
+    public static long[] Submenus(long main) {
+        uint pid;
+        uint thread=GetWindowThreadProcessId(new IntPtr(main),out pid);
+        var result=new List<long>();
+        foreach(IntPtr h in Windows("OpenShell.CMenuContainer")){
+            uint p;
+            if(h.ToInt64()!=main && GetWindowThreadProcessId(h,out p)==thread && p==pid)
+                result.Add(h.ToInt64());
+        }
+        return result.ToArray();
+    }
+    public static long Focus(long hwnd) {
+        uint pid;uint tid=GetWindowThreadProcessId(new IntPtr(hwnd),out pid);
+        GuiThreadInfo info=new GuiThreadInfo();
+        info.Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo));
+        return GetGUIThreadInfo(tid,ref info)?info.Focus.ToInt64():0;
+    }
+    public static Item PopupCommand(string[] names) {
+        var report=new List<string>();
+        Item match=null;
+        foreach(IntPtr hwnd in Windows("#32768")) {
+            UIntPtr result;
+            if(SendMessageTimeout(hwnd,0x01E1,UIntPtr.Zero,IntPtr.Zero,2,1000,out result)==IntPtr.Zero) continue;
+            IntPtr menu=new IntPtr(unchecked((long)result.ToUInt64()));
+            if(menu==IntPtr.Zero) continue;
+            int count=GetMenuItemCount(menu);
+            for(int i=0;i<count;i++){
+                var text=new System.Text.StringBuilder(512);
+                GetMenuString(menu,(uint)i,text,text.Capacity,0x400);
+                string label=text.ToString().Replace("&","").Split('\t')[0].Trim();
+                report.Add(String.Format("hwnd={0} item={1} label={2}",hwnd,i,label));
+                foreach(string name in names){
+                    if(!String.Equals(name,label,StringComparison.OrdinalIgnoreCase)) continue;
+                    Rect rect;
+                    if(!GetMenuItemRect(hwnd,menu,(uint)i,out rect) || rect.Right<=rect.Left || rect.Bottom<=rect.Top) continue;
+                    if(match!=null){LastPopupScan=report.ToArray();return null;}
+                    match=new Item{Hwnd=hwnd.ToInt64(),Name=label,Child=-1,X=rect.Left,Y=rect.Top,Width=rect.Right-rect.Left,Height=rect.Bottom-rect.Top};
+                }
+            }
+        }
+        LastPopupScan=report.ToArray();
+        return match;
+    }
     static List<IntPtr> Windows(string cls) {
         var all=new HashSet<IntPtr>();
         EnumProc add=delegate(IntPtr h,IntPtr d){all.Add(h);return true;};
@@ -577,43 +631,77 @@ public static class RecentMenuNative {
             }
         }
         $record.UIStage='DOCUMENTS_MENU'
-        $itemName=[IO.Path]::GetFileNameWithoutExtension($link)
-        $item=$null
+        # The classic one-column default puts fixed destinations first
+        # (ITEMS_FIRST), then recent documents. Use a single actual document
+        # fixture so End selects the uniquely identified last document.
+        $recentDocuments=@()
+        foreach($candidate in Get-ChildItem -LiteralPath $recent -Filter '*.lnk' -Force){
+            try{
+                $target=$wsh.CreateShortcut($candidate.FullName).TargetPath
+                if($target -and (Test-Path -LiteralPath $target -PathType Leaf)){
+                    $recentDocuments+=@{Link=$candidate.FullName;Target=$target;Display=[RecentLocationProbe]::DisplayName($candidate.FullName)}
+                }
+            }catch{}
+        }
+        $record.RecentDocumentCandidates=$recentDocuments
+        Require ($recentDocuments.Count -eq 1 -and $recentDocuments[0].Link -eq $link -and $recentDocuments[0].Target -eq $file) 'Expected exactly one registered recent document'
+        $main=0L
+        $sub=0L
         $record.MenuAttempts=@()
-        # Do not mistake a fading or already closed menu for a live one.
-        # Invoke Documents via its actual IAccessible default action, then
-        # require the independent fixture to be present in the real submenu.
-        for($attempt=0;$attempt -lt 4 -and $null -eq $item;$attempt++){
+        for($attempt=0;$attempt -lt 4 -and $sub -eq 0;$attempt++){
             try{
                 if(@([RecentMenuNative]::Items('OpenShell.CMenuContainer')).Count -eq 0){
                     Start-Process $exe -ArgumentList '-open'
                 }
                 $documents=FindMenuItem 'Documents' 'OpenShell.CMenuContainer'
-                Require ($documents -is [RecentMenuNative+Item]) 'Expected native Documents menu child'
-                if($documents.Child -lt 0){MenuMouse $documents 0 0;$opened=$true}
-                else{$opened=[RecentMenuNative]::Act($documents,$false)}
-                $record.MenuAttempts+=@{Attempt=$attempt;DocumentsHwnd=$documents.Hwnd;Child=$documents.Child;Opened=$opened}
+                Require ($documents -is [RecentMenuNative+Item] -and $documents.Child -gt 0) 'Expected native Documents menu child'
+                $main=$documents.Hwnd
+                $opened=[RecentMenuNative]::Act($documents,$false)
                 Require $opened 'Documents accessibility action did not execute'
-                $record.UIStage='RECENT_ITEM'
-                Publish 'DOCUMENTS_ACTION_INVOKED'
-                $item=FindMenuItem @($display,$itemName,$name,($name+'.txt')) 'OpenShell.CMenuContainer'
+                for($p=0;$p -lt 25;$p++){
+                    Start-Sleep -Milliseconds 100
+                    $subs=@([RecentMenuNative]::Submenus($main))
+                    if($subs.Count -eq 1){$sub=$subs[0];break}
+                }
+                $record.MenuAttempts+=@{Attempt=$attempt;Main=$main;Submenu=$sub;Opened=$opened}
             }catch{
                 $record.MenuAttempts+=@{Attempt=$attempt;Error=$_.Exception.Message}
                 Start-Sleep -Seconds 1
             }
         }
-        Require ($null -ne $item -and $item -is [RecentMenuNative+Item]) 'Recent document menu item unavailable'
-        $record.RecentItem=@{Name=$item.Name;Hwnd=$item.Hwnd;Child=$item.Child;X=$item.X;Y=$item.Y;Width=$item.Width;Height=$item.Height}
-        if($item.Child -lt 0){
-            $record.ContextInput='MSAA_POINT_VERIFIED_MOUSE'
-            MenuMouse $item 8 16
+        Require ($sub -ne 0) 'Expected exactly one live Documents submenu'
+        $record.UIStage='RECENT_ITEM'
+        $record.RecentSubmenu=@{Hwnd=$sub;Focus=[RecentMenuNative]::Focus($sub);Foreground=[BandProbe]::GetForegroundWindow().ToInt64()}
+        Publish 'DOCUMENTS_SUBMENU_VERIFIED'
+        # The submenu's accessibility proxy consistently returns
+        # RPC_E_WRONG_THREAD on both builds. Drive its actual key handler.
+        # End selects the last item in the default classic Documents layout.
+        $record.ContextInput='KEYBOARD_END_CONTEXT'
+        $subHwnd=[IntPtr]$sub
+        if([RecentMenuNative]::Focus($sub) -eq $sub -and [BandProbe]::GetForegroundWindow().ToInt64() -eq $sub){
+            [BandProbe]::keybd_event(0x23,0,1,[UIntPtr]::Zero)
+            [BandProbe]::keybd_event(0x23,0,3,[UIntPtr]::Zero)
+            $record.KeyboardMode='PHYSICAL_END'
         }else{
-            $record.ContextInput='MSAA_SELECT_AND_KEYBOARD_CONTEXT_MESSAGE'
-            Require ([RecentMenuNative]::Act($item,$true)) 'Recent document context action failed'
+            Require ([RecentMenuNative]::PostMessage($subHwnd,0x100,[IntPtr]0x23,[IntPtr]0x014F0001)) 'Cannot dispatch End to submenu'
+            Require ([RecentMenuNative]::PostMessage($subHwnd,0x101,[IntPtr]0x23,[IntPtr][long]0xC14F0001L)) 'Cannot dispatch End key release'
+            $record.KeyboardMode='TARGETED_END'
         }
+        Start-Sleep -Milliseconds 250
+        Require ([RecentMenuNative]::IsWindowVisible($subHwnd)) 'Documents submenu closed before context invocation'
+        Require ([RecentMenuNative]::PostMessage($subHwnd,0x007B,$subHwnd,[IntPtr](-1))) 'Cannot dispatch keyboard context-menu command'
         $record.UIStage='CONTEXT_MENU'
-        Publish 'RECENT_CONTEXT_MENU_OPENED'
-        $location=FindMenuItem @('Open Location','Open file location') '#32768'
+        Publish 'RECENT_CONTEXT_MENU_REQUESTED'
+        $location=$null
+        for($i=0;$i -lt 40;$i++){
+            Start-Sleep -Milliseconds 150
+            $location=[RecentMenuNative]::PopupCommand(@('Open Location','Open file location'))
+            $record.PopupScan=@([RecentMenuNative]::LastPopupScan)
+            if($null -ne $location){break}
+        }
+        if($null -eq $location){$location=FindMenuItem @('Open Location','Open file location') '#32768'}
+        Require ($null -ne $location) 'Open Location command unavailable in actual context menu'
+        $record.ContextCommand='Open Location'
         MenuMouse $location 2 4
         $record.UIStage='SELECTION'
         Publish 'OPEN_LOCATION_CLICKED'
