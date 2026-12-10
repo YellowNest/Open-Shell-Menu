@@ -13,12 +13,13 @@ on:
       - '.github/tests/issue2365-target-install.bat'
       - '.github/tests/issue2365-target-upgrade.ps1'
       - '.github/tests/alternate-toolbar-divider-theme-guest.ps1'
+      - '.github/tests/windows-guest-watchdog.py'
   workflow_dispatch:
 
 jobs:
   native-win11:
     runs-on: ubuntu-24.04
-    timeout-minutes: 200
+    timeout-minutes: 85
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +28,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Verify watchdog behavior
+        run: python3 .github/tests/windows-guest-watchdog.py --self-test
       - name: Prepare guest
         shell: bash
         run: |
@@ -133,34 +136,7 @@ jobs:
             -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
             -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
             "$image"
-          for i in $(seq 1 400); do
-            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
-          import json,sys
-          try:
-            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-            sys.exit(0 if r.get('Terminal') else 1)
-          except (OSError,ValueError): sys.exit(1)
-          PY
-            then break; fi
-            if (( i % 8 == 0 )); then
-              echo "GUEST_POLL=$i"
-              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
-              ls -lah "$ROOT/shared"
-              df -h "$ROOT"
-              sudo docker stats --no-stream issue2365-win11 || true
-              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
-              if test -f "$ROOT/shared/issue2365-report.json"; then
-                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
-              fi
-            fi
-            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
-              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
-              sudo docker inspect -f '{{json .State}}' issue2365-win11
-              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
-              exit 3
-            fi
-            sleep 15
-          done
+          python3 .github/tests/windows-guest-watchdog.py --root "$ROOT/shared" --container issue2365-win11
           test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
