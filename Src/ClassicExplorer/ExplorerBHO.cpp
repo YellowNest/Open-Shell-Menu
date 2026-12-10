@@ -1644,6 +1644,24 @@ static bool GetAlternateButtonSpan( HWND toolbar, int &left, int &span )
 	return true;
 }
 
+static void ApplyAlternateGripPosition( HWND grip, AlternateGripState *state )
+{
+	HWND toolbar=GetParent(grip);
+	RECT rc={};
+	int left=0, span=0;
+	if (!GetClientRect(toolbar,&rc) || !GetAlternateButtonSpan(toolbar,left,span)) return;
+	int gripWidth=GetAlternateGripWidth(toolbar);
+	int freeWidth=rc.right-span-gripWidth;
+	if (freeWidth<0) return;
+	int indent=gripWidth+MulDiv(freeWidth,state->position,ALTERNATE_POSITION_SCALE);
+	SetWindowPos(grip,HWND_TOP,indent-gripWidth,0,gripWidth,rc.bottom,SWP_NOACTIVATE);
+	if (left!=indent)
+	{
+		::SendMessage(toolbar,TB_SETINDENT,indent,0);
+		InvalidateRect(toolbar,NULL,TRUE);
+	}
+}
+
 static void MoveAlternateGrip( HWND grip, AlternateGripState *state )
 {
 	HWND toolbar=GetParent(grip);
@@ -1658,13 +1676,12 @@ static void MoveAlternateGrip( HWND grip, AlternateGripState *state )
 	if (freeWidth<=0) return;
 	int x=max(0,min(freeWidth,pt.x-state->grabOffset));
 	state->position=MulDiv(x,ALTERNATE_POSITION_SCALE,freeWidth);
-	AlignAlternateToolbar(state->band,rc.right);
+	ApplyAlternateGripPosition(grip,state);
 }
 
 static LRESULT CALLBACK AlternateGripProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
 {
 	AlternateGripState *state=(AlternateGripState*)dwRefData;
-	HWND toolbar=GetParent(hWnd);
 	switch (uMsg)
 	{
 		case WM_PAINT:
@@ -1730,8 +1747,7 @@ static LRESULT CALLBACK AlternateGripProc( HWND hWnd, UINT uMsg, WPARAM wParam, 
 			{
 				state->dragging=false;
 				state->position=state->initialPosition;
-				RECT rc={};
-				if (GetClientRect(toolbar,&rc)) AlignAlternateToolbar(state->band,rc.right);
+				ApplyAlternateGripPosition(hWnd,state);
 			}
 			return 0;
 		case WM_NCDESTROY:
@@ -1757,6 +1773,10 @@ static void AlignAlternateToolbar( CBandWindow *band, int width )
 	bool movable=GetSettingBool(L"MovableAlternateToolbar");
 	if (!movable && grip)
 	{
+		DWORD_PTR data=0;
+		if (GetWindowSubclass(grip,AlternateGripProc,0,&data))
+			((AlternateGripState*)data)->dragging=false;
+		if (GetCapture()==grip) ReleaseCapture();
 		DestroyWindow(grip);
 		grip=NULL;
 	}
