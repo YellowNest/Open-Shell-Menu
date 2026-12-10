@@ -15,49 +15,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-candidate:
-    runs-on: windows-2022
-    timeout-minutes: 35
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Prepare build version
-        shell: pwsh
-        run: |
-          $tag = git describe --tags --abbrev=0
-          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
-          $v = [version]$tag.Substring(1)
-          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-issue2365" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Build binaries
-        shell: cmd
-        run: Src\Setup\BuildBinaries.bat
-      - name: Build installers
-        shell: cmd
-        run: Src\Setup\_BuildEnglish.bat
-      - name: Build setup
-        shell: cmd
-        run: Src\Setup\BuildArchives.bat
-      - name: Record installer and source identity
-        shell: pwsh
-        run: |
-          $ErrorActionPreference='Stop'
-          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
-          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
-          $dir=$installers[0].Directory.FullName
-          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
-          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
-      - uses: actions/upload-artifact@v7
-        with:
-          name: issue2365-oldexplorer-baseline-setup
-          path: |
-            Src/Setup/Final/OpenShellSetup*.exe
-            Src/Setup/Final/installer.sha256
-            Src/Setup/Final/source.sha
-          if-no-files-found: error
-          retention-days: 7
   native-win11:
-    needs: build-candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -75,9 +33,21 @@ jobs:
           cp .github/tests/recent-location-isolated-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
           export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - name: Verify diagnostic production source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          expected=0569d5a9038c09e81f129f01cdaf05fb7b5de231
+          git diff --exit-code "$expected" HEAD -- Src/
+          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16352518558 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:8eeba94b4e558430c05fc2fd86c26fbd89da9d6244d1a65478f06f18d57bc0dc false"
       - uses: actions/download-artifact@v8
         with:
           name: issue2365-oldexplorer-baseline-setup
+          repository: YellowNest/Open-Shell-Menu
+          run-id: 48443820727
+          github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run Explorer activation probe
         shell: bash
@@ -89,7 +59,7 @@ jobs:
           test "${#installers[@]}" -eq 1
           mv "${installers[0]}" "$ROOT/shared/setup.exe"
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
-          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$(git rev-parse HEAD)"
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "0569d5a9038c09e81f129f01cdaf05fb7b5de231"
           expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
           test "$actual" = "$expected"

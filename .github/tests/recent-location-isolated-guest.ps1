@@ -578,8 +578,37 @@ public static class RecentMenuNative {
         try{
             $menuLog=Join-Path $env:LOCALAPPDATA 'OpenShell\StartMenuLog.txt'
             if(Test-Path -LiteralPath $menuLog){
-                $record.NativeMenuLog=@(Get-Content -LiteralPath $menuLog -Tail 160)
-                foreach($r in $roots){try{Copy-Item -LiteralPath $menuLog -Destination ($r+'StartMenuLog.txt') -Force -ErrorAction Stop;break}catch{}}
+                # The CRT logger denies concurrent reads while the menu is
+                # open. Close the menu before reading, never reopen it.
+                $record.NativeLogMenuClose=@()
+                try{
+                    $wsh.SendKeys('{ESC}')
+                    Start-Sleep -Milliseconds 400
+                    $wsh.SendKeys('{ESC}')
+                }catch{}
+                Start-Sleep -Milliseconds 500
+                $logBytes=$null
+                for($attempt=0;$attempt -lt 30 -and $null -eq $logBytes;$attempt++){
+                    try{$logBytes=[IO.File]::ReadAllBytes($menuLog)}
+                    catch{
+                        $record.NativeLogMenuClose+=@{Attempt=$attempt;Error=$_.Exception.Message}
+                        if($attempt -eq 5){
+                            $menuExe=Join-Path $env:ProgramFiles 'Open-Shell\StartMenu.exe'
+                            Start-Process $menuExe -ArgumentList '-exit'
+                        }
+                        Start-Sleep -Milliseconds 300
+                    }
+                }
+                if($null -eq $logBytes){
+                    # The diagnostic guest is disposable; restart its shell
+                    # only after the actual test observation has been captured.
+                    $sessionId=(Get-Process -Id $PID).SessionId
+                    Get-Process explorer -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $sessionId}|Stop-Process -Force
+                    Start-Sleep -Seconds 2
+                    $logBytes=[IO.File]::ReadAllBytes($menuLog)
+                }
+                $record.NativeMenuLog=@([Text.Encoding]::Unicode.GetString($logBytes).TrimStart([char]0xFEFF) -split '\r?\n' | Select-Object -Last 220)
+                foreach($r in $roots){try{[IO.File]::WriteAllBytes(($r+'StartMenuLog.txt'),$logBytes);break}catch{}}
             }
         }catch{$record.NativeMenuLogError=$_.Exception.Message}
         if($link -and (Test-Path -LiteralPath $link)){Remove-Item -LiteralPath $link -Force}
