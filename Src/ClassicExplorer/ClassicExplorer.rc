@@ -374,6 +374,8 @@ BEGIN
     IDS_SAME_SIZE_TIP       "When this is checked, all toolbar buttons are the same size, determined by the widest button. Cannot be combined with 'Text is on the side'"
     IDS_LIST_MODE           "Text is on the side"
     IDS_LIST_MODE_TIP       "When this is checked, the toolbar is in list mode. The button text shows next to the icon instead of under the icon"
+    IDS_RIGHT_ALIGN_TOOLBAR "Right-align toolbar on modern Explorer"
+    IDS_RIGHT_ALIGN_TOOLBAR_TIP "Align toolbar buttons to the right in the independent toolbar row used by modern Explorer (left-to-right layouts). Existing native toolbars are unchanged."
     IDS_RESIZEABLE          "Resizeable toolbar"
     IDS_RESIZEABLE_TIP      "When this is checked, the toolbar can be resized to be smaller than its full size. The buttons that don't fit on screen can be accessed by clicking on the small chevron button"
     IDS_BUTTONS_SETTINGS    "Toolbar Buttons"

@@ -1608,6 +1608,29 @@ static LRESULT CALLBACK AlternateBandDividerProc( HWND hWnd, UINT uMsg, WPARAM w
 	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
 }
 
+// Keep the full-width toolbar window (including its themed background and
+// hit testing). Move only its buttons using the toolbar's native indent.
+static void AlignAlternateToolbar( HWND toolbar, int width )
+{
+	if (GetWindowLongPtr(toolbar,GWL_EXSTYLE)&WS_EX_LAYOUTRTL)
+		return;
+	int count=(int)::SendMessage(toolbar,TB_BUTTONCOUNT,0,0);
+	RECT first={}, last={};
+	if (count<=0 || !::SendMessage(toolbar,TB_GETITEMRECT,0,(LPARAM)&first) ||
+		!::SendMessage(toolbar,TB_GETITEMRECT,count-1,(LPARAM)&last) ||
+		last.right<=first.left)
+		return;
+	int indent=0;
+	if (GetSettingBool(L"RightAlignAlternateToolbar"))
+		indent=max(0,width-(last.right-first.left));
+	// Avoid relayout or repaint on every host timer tick.
+	if (first.left!=indent)
+	{
+		::SendMessage(toolbar,TB_SETINDENT,indent,0);
+		InvalidateRect(toolbar,NULL,TRUE);
+	}
+}
+
 bool CExplorerBHO::LayoutAlternateBand( void )
 {
 	HWND host=m_AlternateHost;
@@ -1642,7 +1665,10 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		if (!IsWindow(toolbar) || height<=1)
 			return false;
 		if (EqualRect(&rc,&m_AlternateReserved) && rc.right==client.right)
+		{
+			AlignAlternateToolbar(toolbar,rc.right);
 			return true;
+		}
 		if (rc.top!=0 || rc.left!=0 || rc.right!=client.right || rc.bottom>client.bottom || rc.bottom<100 || height>rc.bottom/2)
 			return false;
 		RECT reserved=rc;
@@ -1654,6 +1680,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		m_AlternateReserved=reserved;
 		::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 		::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height-1,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+		AlignAlternateToolbar(toolbar,rc.right);
 		InvalidateRect(m_AlternateBand->m_hWnd,NULL,FALSE);
 		// Queue a repaint only after repairing the native content rectangle.
 		RedrawWindow(view,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
@@ -1702,6 +1729,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		SetWindowSubclass(view,AlternateViewProc,(UINT_PTR)this,0);
 	::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 	::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height-1,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+	AlignAlternateToolbar(toolbar,rc.right);
 	InvalidateRect(band->m_hWnd,NULL,FALSE);
 	band->UpdateToolbar();
 	return true;
