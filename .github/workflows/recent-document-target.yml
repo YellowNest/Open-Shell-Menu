@@ -1,0 +1,33 @@
+name: Recent Documents native target regression
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - research/recent-documents-native-tests
+    paths:
+      - 'Src/StartMenu/StartMenuDLL/MenuCommands.cpp'
+      - 'Src/StartMenu/StartMenuDLL/RecentDocumentLocation.h'
+      - '.github/tests/recent-document-target.cpp'
+      - '.github/workflows/recent-document-target.yml'
+  workflow_dispatch:
+
+jobs:
+  native-tests:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile production helper and run native ShellLink fixtures
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%i"
+          if not defined VSROOT exit /b 1
+          call "%VSROOT%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }} || exit /b 1
+          cl /nologo /EHsc /std:c++17 /W4 /WX /DUNICODE /D_UNICODE .github\tests\recent-document-target.cpp /Fe:recent-document-target.exe ole32.lib shell32.lib shlwapi.lib uuid.lib || exit /b 1
+          recent-document-target.exe || exit /b 1

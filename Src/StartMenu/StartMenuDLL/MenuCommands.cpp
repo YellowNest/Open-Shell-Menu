@@ -18,6 +18,7 @@
 #include "ResourceHelper.h"
 #include "MetroLinkManager.h"
 #include "ProgramsTree.h"
+#include "RecentDocumentLocation.h"
 #include "resource.h"
 #include <WtsApi32.h>
 #include <PowrProf.h>
@@ -3179,23 +3180,8 @@ void CMenuContainer::ActivateItem( int index, TActivateType type, const POINT *p
 				// the apartment-bound IContextMenu interface to another thread.
 				if (verb.CompareNoCase(L"opencontaining") == 0)
 				{
-					// Recent Documents contains links, not the documents themselves.
-					// Select the stored target without resolving or executing the link.
 					CAbsolutePidl target;
-					if (m_Options&CONTAINER_DOCUMENTS)
-					{
-						wchar_t path[_MAX_PATH];
-						if (SHGetPathFromIDList(pItemPidl1,path) && _wcsicmp(PathFindExtension(path),L".lnk")==0)
-						{
-							CComPtr<IShellLink> link;
-							if (SUCCEEDED(link.CoCreateInstance(CLSID_ShellLink)))
-							{
-								CComQIPtr<IPersistFile> file(link);
-								if (file && SUCCEEDED(file->Load(path,STGM_READ)))
-									link->GetIDList(&target);
-							}
-						}
-					}
+					target.Attach(GetRecentDocumentTarget(pItemPidl1,(m_Options&CONTAINER_DOCUMENTS)!=0));
 					hr = SHOpenFolderAndSelectItemsSafe(target?(PCIDLIST_ABSOLUTE)target:(PCIDLIST_ABSOLUTE)pItemPidl1, 0, NULL, 0);
 				}
 				else
