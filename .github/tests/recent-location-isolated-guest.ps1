@@ -384,6 +384,41 @@ public static class RecentMenuNative {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc callback,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr hwnd,EnumProc callback,IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint tid,EnumProc callback,IntPtr data);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hwnd,uint cmd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd,out Rect r);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+    [DllImport("oleacc.dll")] static extern int AccessibleObjectFromPoint(Point point,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc,[MarshalAs(UnmanagedType.Struct)] out object child);
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int X,Y; public Point(int x,int y){X=x;Y=y;} }
+    public static string[] LastScan;
+    static List<IntPtr> Windows(string cls) {
+        var all=new HashSet<IntPtr>();
+        EnumProc add=delegate(IntPtr h,IntPtr d){all.Add(h);return true;};
+        EnumWindows(add,IntPtr.Zero);
+        for(IntPtr h=GetTopWindow(IntPtr.Zero);h!=IntPtr.Zero;h=GetWindow(h,2)) {
+            if(!all.Add(h) && GetWindow(h,2)==h) break;
+        }
+        foreach(IntPtr h in new List<IntPtr>(all)){
+            EnumChildWindows(h,add,IntPtr.Zero);
+        }
+        var threads=new HashSet<uint>();
+        foreach(IntPtr h in new List<IntPtr>(all)){
+            var n=new System.Text.StringBuilder(256);GetClassName(h,n,n.Capacity);
+            if(n.ToString()!=cls) continue;
+            uint pid;uint tid=GetWindowThreadProcessId(h,out pid);
+            if(tid!=0 && threads.Add(tid)) EnumThreadWindows(tid,add,IntPtr.Zero);
+        }
+        var result=new List<IntPtr>();
+        foreach(IntPtr h in all){
+            var n=new System.Text.StringBuilder(256);GetClassName(h,n,n.Capacity);
+            if(n.ToString()==cls && IsWindowVisible(h)) result.Add(h);
+        }
+        return result;
+    }
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder name,int n);
     [DllImport("oleacc.dll")] static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint id,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out IAccessible acc);
     delegate bool EnumProc(IntPtr hwnd,IntPtr data);
@@ -413,27 +448,58 @@ public static class RecentMenuNative {
     }
     public static Item[] Items(string cls) {
         var items=new List<Item>();
-        EnumWindows(delegate(IntPtr hwnd,IntPtr data) {
-            var name=new System.Text.StringBuilder(256);
-            GetClassName(hwnd,name,name.Capacity);
-            if(name.ToString()!=cls || !IsWindowVisible(hwnd)) return true;
+        var report=new List<string>();
+        // Collect handles first. Do not make cross-process COM calls from
+        // inside the enumeration callback.
+        foreach(IntPtr hwnd in Windows(cls)) {
             IAccessible acc=null;
+            Rect bounds;GetWindowRect(hwnd,out bounds);
             try {
                 Guid iid=new Guid("618736E0-3C3D-11CF-810C-00AA00389B71");
-                if(AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc)!=0 || acc==null) return true;
-                for(int i=1;i<=acc.accChildCount;i++) {
+                int hr=AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc);
+                report.Add(String.Format("hwnd={0} rect={1},{2},{3},{4} hr={5:X8}",hwnd,bounds.Left,bounds.Top,bounds.Right,bounds.Bottom,hr));
+                if(hr!=0 || acc==null) continue;
+                int count=acc.accChildCount;
+                report.Add("children="+count);
+                for(int k=1;k<=count;k++) {
                     try {
-                        string label=acc.get_accName(i);
-                        int state=Convert.ToInt32(acc.get_accState(i));
-                        if(String.IsNullOrEmpty(label)||(state&0x18000)!=0) continue;
-                        int x,y,w,h; acc.accLocation(out x,out y,out w,out h,i);
-                        if(w>0&&h>0) items.Add(new Item{Hwnd=hwnd.ToInt64(),Name=label,Child=i,X=x,Y=y,Width=w,Height=h});
-                    } catch {}
+                        string label=acc.get_accName(k);
+                        int state=Convert.ToInt32(acc.get_accState(k));
+                        int x,y,w,h; acc.accLocation(out x,out y,out w,out h,k);
+                        report.Add(String.Format("child={0} label={1} state={2:X8} rect={3},{4},{5},{6}",k,label,state,x,y,w,h));
+                        if(!String.IsNullOrEmpty(label)&&(state&0x18000)==0&&w>0&&h>0)
+                            items.Add(new Item{Hwnd=hwnd.ToInt64(),Name=label,Child=k,X=x,Y=y,Width=w,Height=h});
+                    } catch(Exception e) {report.Add("child error: "+e.Message);}
                 }
-            } catch {} finally { if(acc!=null && Marshal.IsComObject(acc)) Marshal.ReleaseComObject(acc); }
-            return true;
-        },IntPtr.Zero);
+            } catch(Exception e) {report.Add("window error: "+e.Message);}
+            finally { if(acc!=null && Marshal.IsComObject(acc)) Marshal.ReleaseComObject(acc); }
+        }
+        LastScan=report.ToArray();
         return items.ToArray();
+    }
+    public static Item FindAtPoint(string cls,string[] names) {
+        foreach(IntPtr hwnd in Windows(cls)){
+            Rect r;if(!GetWindowRect(hwnd,out r)) continue;
+            int x=r.Left+Math.Max(1,(r.Right-r.Left)/2);
+            for(int y=r.Top+4;y<r.Bottom-2;y+=8){
+                var p=new Point(x,y);
+                if(WindowFromPoint(p)!=hwnd) continue;
+                IAccessible acc=null;
+                try {
+                    object child;
+                    if(AccessibleObjectFromPoint(p,out acc,out child)!=0||acc==null) continue;
+                    string label=acc.get_accName(child);
+                    if(String.IsNullOrEmpty(label)) continue;
+                    foreach(string name in names) {
+                        if(!String.Equals(label.Replace("&",""),name,StringComparison.OrdinalIgnoreCase)) continue;
+                        int ax,ay,w,h;acc.accLocation(out ax,out ay,out w,out h,child);
+                        if(w<=0||h<=0) continue;
+                        return new Item{Hwnd=hwnd.ToInt64(),Name=label,Child=-1,X=ax,Y=ay,Width=w,Height=h};
+                    }
+                } catch {} finally {if(acc!=null&&Marshal.IsComObject(acc))Marshal.ReleaseComObject(acc);}
+            }
+        }
+        return null;
     }
 }
 '@
@@ -472,11 +538,14 @@ public static class RecentMenuNative {
             $seen=@()
             for($i=0;$i -lt 30;$i++){
                 Start-Sleep -Milliseconds 250
-                if($className -eq 'OpenShell.CMenuContainer'){
-                    foreach($native in [RecentMenuNative]::Items($className)){
-                        $seen+=@($native.Name)
-                        if($native.Name.Replace('&','') -in $names -and [RecentMenuNative]::IsWindowVisible([IntPtr]$native.Hwnd)){return $native}
-                    }
+                foreach($native in [RecentMenuNative]::Items($className)){
+                    $seen+=@($native.Name)
+                    if($native.Name.Replace('&','') -in $names -and [RecentMenuNative]::IsWindowVisible([IntPtr]$native.Hwnd)){return $native}
+                }
+                $record.LastNativeScan=@([RecentMenuNative]::LastScan)
+                if($i -eq 1 -or $i -eq 10){
+                    $pointItem=[RecentMenuNative]::FindAtPoint($className,$names)
+                    if($null -ne $pointItem){return $pointItem}
                 }
                 foreach($window in $root.FindAll($children,$any)){
                     try{
@@ -522,7 +591,8 @@ public static class RecentMenuNative {
                 }
                 $documents=FindMenuItem 'Documents' 'OpenShell.CMenuContainer'
                 Require ($documents -is [RecentMenuNative+Item]) 'Expected native Documents menu child'
-                $opened=[RecentMenuNative]::Act($documents,$false)
+                if($documents.Child -lt 0){MenuMouse $documents 0 0;$opened=$true}
+                else{$opened=[RecentMenuNative]::Act($documents,$false)}
                 $record.MenuAttempts+=@{Attempt=$attempt;DocumentsHwnd=$documents.Hwnd;Child=$documents.Child;Opened=$opened}
                 Require $opened 'Documents accessibility action did not execute'
                 $record.UIStage='RECENT_ITEM'
@@ -534,8 +604,14 @@ public static class RecentMenuNative {
             }
         }
         Require ($null -ne $item -and $item -is [RecentMenuNative+Item]) 'Recent document menu item unavailable'
-        $record.ContextInput='MSAA_SELECT_AND_KEYBOARD_CONTEXT_MESSAGE'
-        Require ([RecentMenuNative]::Act($item,$true)) 'Recent document context action failed'
+        $record.RecentItem=@{Name=$item.Name;Hwnd=$item.Hwnd;Child=$item.Child;X=$item.X;Y=$item.Y;Width=$item.Width;Height=$item.Height}
+        if($item.Child -lt 0){
+            $record.ContextInput='MSAA_POINT_VERIFIED_MOUSE'
+            MenuMouse $item 8 16
+        }else{
+            $record.ContextInput='MSAA_SELECT_AND_KEYBOARD_CONTEXT_MESSAGE'
+            Require ([RecentMenuNative]::Act($item,$true)) 'Recent document context action failed'
+        }
         $record.UIStage='CONTEXT_MENU'
         Publish 'RECENT_CONTEXT_MENU_OPENED'
         $location=FindMenuItem @('Open Location','Open file location') '#32768'
@@ -550,7 +626,7 @@ public static class RecentMenuNative {
                 try{
                     $path=[string]$window.Document.Folder.Self.Path
                     $items=@($window.Document.SelectedItems()|ForEach-Object {[string]$_.Path})
-                    $record.UIObserved=@(@{Folder=$path;Selected=$items})
+                    $record.UIObserved+=@{Folder=$path;Selected=$items}
                     if($path -eq $dir -and $items -contains $file){$record.UIPassed=$true;break}
                 }catch{}
             }
