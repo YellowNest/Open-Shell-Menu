@@ -137,7 +137,7 @@ function CheckToolbarAlignment($layout,[string]$label) {
     Publish 'ALIGNMENT_RECORDED'
     Require $passed ('Unexpected toolbar button alignment: '+$label)
 }
-function TestToolbarDrag($layout,[IntPtr]$top,[int]$position) {
+function TestToolbarDrag($layout,[IntPtr]$top,[int]$position,[switch]$Cancel) {
     $toolbar=[IntPtr][long]$layout.Toolbar.Handle
     $grip=[BandProbe]::GetDlgItem($toolbar,0x6E01)
     Require ($grip -ne [IntPtr]::Zero) 'Drag handle absent'
@@ -153,6 +153,7 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position) {
     $x=$g.Left+$grab
     $y=[int][Math]::Floor(($g.Top+$g.Bottom)/2)
     $target=$layout.Toolbar.Left+$grab+[int][Math]::Round($free*$position/1000)
+    $savedBefore=$state.ExpectedPosition
     Require ([BandProbe]::Hit($x,$y) -eq $grip) 'Grip is occluded'
     Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot position pointer at grip'
     Start-Sleep -Milliseconds 150
@@ -163,6 +164,14 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position) {
             $next=$x+[int][Math]::Round(($target-$x)*$step/8)
             Require ([BandProbe]::SetCursorPos($next,$y)) 'Cannot move drag pointer'
             Start-Sleep -Milliseconds 70
+        }
+        if($Cancel){
+            $during=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($grip,[ref]$during)) 'Cannot read grip during cancelled drag'
+            Require ([Math]::Abs($during.Left-($target-$grab)) -le 3) 'Grip did not move before cancellation'
+            Require ([Math]::Abs($during.Left-$g.Left) -gt 10) 'Cancellation fixture did not change position'
+            # Cancel the capture while the physical mouse button is still down.
+            [void][BandProbe]::ToolbarQuery($grip,0x001F,0)
         }
     }finally{[BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
     Start-Sleep -Milliseconds 500
@@ -178,6 +187,17 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position) {
     [void][BandProbe]::GetWindowRect($grip,[ref]$after)
     $state.DragObservation=@{Target=$position;Saved=$saved;BeforeLeft=$g.Left;AfterLeft=$after.Left;ExpectedLeft=($target-$grab);Grip=$grip.ToInt64()}
     Publish 'DRAG_POSITION_OBSERVED'
+    if($Cancel){
+        $buttonAfter=[BandProbe]::ButtonRect($toolbar,0)
+        $state.DragCancellation=@{BeforeLeft=$g.Left;DuringLeft=$during.Left;AfterLeft=$after.Left;SavedBefore=$savedBefore;SavedAfter=$saved;ButtonBefore=$first.Left;ButtonAfter=$buttonAfter.Left;Passed=$false}
+        Publish 'DRAG_CANCEL_OBSERVED'
+        Require ($null -ne $saved -and $saved -eq $savedBefore) 'Cancelled drag changed persisted position'
+        Require ([Math]::Abs($after.Left-$g.Left) -le 3) 'Cancelled drag did not restore grip position'
+        Require ([Math]::Abs($buttonAfter.Left-$first.Left) -le 3) 'Cancelled drag did not restore toolbar buttons'
+        $state.DragCancellation.Passed=$true
+        Publish 'DRAG_CANCEL_PASS'
+        return
+    }
     Require ($null -ne $saved) 'Mouse drag did not persist AlternateToolbarPosition at the component root'
     Require ([Math]::Abs($after.Left-($target-$grab)) -le 3) 'Actual grip did not move to the requested screen position'
     Require ([Math]::Abs($saved-$position) -le 4) 'Drag position was not persisted'
@@ -737,6 +757,7 @@ public static class BandProbe {
             foreach($position in @(0,1000,400)){
                 TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) $position
             }
+            TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) 800 -Cancel
         }
         TestUpButton $window $folder
         TestResize $window $folder
