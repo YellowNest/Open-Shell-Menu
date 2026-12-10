@@ -1608,23 +1608,202 @@ static LRESULT CALLBACK AlternateBandDividerProc( HWND hWnd, UINT uMsg, WPARAM w
 	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
 }
 
-// Keep the full-width toolbar window (including its themed background and
-// hit testing). Move only its buttons using the toolbar's native indent.
-static void AlignAlternateToolbar( HWND toolbar, int width )
+// An independent toolbar row has no native rebar gripper. Keep its full-width
+// window and use a separate child grip so button notifications are unchanged.
+static const int ALTERNATE_GRIP_ID=0x6E01;
+static const int ALTERNATE_POSITION_SCALE=1000;
+
+struct AlternateGripState
 {
-	if (GetWindowLongPtr(toolbar,GWL_EXSTYLE)&WS_EX_LAYOUTRTL)
-		return;
+	CBandWindow *band;
+	int position;
+	int initialPosition;
+	int grabOffset;
+	bool dragging;
+};
+
+static void AlignAlternateToolbar( CBandWindow *band, int width );
+
+static int GetAlternateGripWidth( HWND toolbar )
+{
+	RECT rc={};
+	if (!GetClientRect(toolbar,&rc)) return 0;
+	return max(8,rc.bottom/3);
+}
+
+static bool GetAlternateButtonSpan( HWND toolbar, int &left, int &span )
+{
 	int count=(int)::SendMessage(toolbar,TB_BUTTONCOUNT,0,0);
 	RECT first={}, last={};
 	if (count<=0 || !::SendMessage(toolbar,TB_GETITEMRECT,0,(LPARAM)&first) ||
 		!::SendMessage(toolbar,TB_GETITEMRECT,count-1,(LPARAM)&last) ||
 		last.right<=first.left)
+		return false;
+	left=first.left;
+	span=last.right-first.left;
+	return true;
+}
+
+static void MoveAlternateGrip( HWND grip, AlternateGripState *state )
+{
+	HWND toolbar=GetParent(grip);
+	RECT rc={};
+	POINT pt={};
+	int left=0, span=0;
+	if (!GetClientRect(toolbar,&rc) || !GetCursorPos(&pt) ||
+		!ScreenToClient(toolbar,&pt) || !GetAlternateButtonSpan(toolbar,left,span))
 		return;
-	int indent=0;
-	if (GetSettingBool(L"RightAlignAlternateToolbar"))
-		indent=max(0,width-(last.right-first.left));
-	// Avoid relayout or repaint on every host timer tick.
-	if (first.left!=indent)
+	int gripWidth=GetAlternateGripWidth(toolbar);
+	int freeWidth=rc.right-span-gripWidth;
+	if (freeWidth<=0) return;
+	int x=max(0,min(freeWidth,pt.x-state->grabOffset));
+	state->position=MulDiv(x,ALTERNATE_POSITION_SCALE,freeWidth);
+	AlignAlternateToolbar(state->band,rc.right);
+}
+
+static LRESULT CALLBACK AlternateGripProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
+{
+	AlternateGripState *state=(AlternateGripState*)dwRefData;
+	HWND toolbar=GetParent(hWnd);
+	switch (uMsg)
+	{
+		case WM_PAINT:
+		{
+			PAINTSTRUCT paint;
+			HDC dc=BeginPaint(hWnd,&paint);
+			RECT rc={};
+			GetClientRect(hWnd,&rc);
+			bool dark=ShouldAppsUseDarkMode();
+			HBRUSH background=dark?state->band->GetDarkBackgroundBrush():GetSysColorBrush(COLOR_WINDOW);
+			if (background) FillRect(dc,&rc,background);
+			RECT grip=rc;
+			grip.left+=2; grip.right-=2;
+			grip.top+=4; grip.bottom-=4;
+			if (grip.right>grip.left && grip.bottom>grip.top)
+			{
+				HTHEME theme=dark?NULL:OpenThemeData(hWnd,L"REBAR");
+				HRESULT hr=theme?DrawThemeBackground(theme,dc,RP_GRIPPER,0,&grip,NULL):E_FAIL;
+				if (theme) CloseThemeData(theme);
+				if (FAILED(hr))
+				{
+					HBRUSH brush=dark?state->band->GetDarkBorderBrush():GetSysColorBrush(COLOR_3DSHADOW);
+					if (brush) FillRect(dc,&grip,brush);
+				}
+			}
+			EndPaint(hWnd,&paint);
+			return 0;
+		}
+		case WM_SETCURSOR:
+			SetCursor(LoadCursor(NULL,IDC_SIZEWE));
+			return TRUE;
+		case WM_LBUTTONDOWN:
+		{
+			POINT pt={};
+			if (GetCursorPos(&pt) && ScreenToClient(hWnd,&pt))
+			{
+				state->grabOffset=pt.x;
+				state->initialPosition=state->position;
+				SetCapture(hWnd);
+				state->dragging=GetCapture()==hWnd;
+			}
+			return 0;
+		}
+		case WM_MOUSEMOVE:
+			if (state->dragging && GetCapture()==hWnd) MoveAlternateGrip(hWnd,state);
+			return 0;
+		case WM_LBUTTONUP:
+			if (state->dragging && GetCapture()==hWnd)
+			{
+				MoveAlternateGrip(hWnd,state);
+				state->dragging=false;
+				ReleaseCapture();
+				CRegKey key;
+				if (key.Create(HKEY_CURRENT_USER,GetSettingsRegPath())==ERROR_SUCCESS)
+					key.SetDWORDValue(L"AlternateToolbarPosition",(DWORD)state->position);
+			}
+			return 0;
+		case WM_CANCELMODE:
+			if (state->dragging && GetCapture()==hWnd) ReleaseCapture();
+			return 0;
+		case WM_CAPTURECHANGED:
+			if (state->dragging)
+			{
+				state->dragging=false;
+				state->position=state->initialPosition;
+				RECT rc={};
+				if (GetClientRect(toolbar,&rc)) AlignAlternateToolbar(state->band,rc.right);
+			}
+			return 0;
+		case WM_NCDESTROY:
+			RemoveWindowSubclass(hWnd,AlternateGripProc,uIdSubclass);
+			delete state;
+			break;
+	}
+	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
+}
+
+// The normal native toolbar and right-to-left layouts remain unchanged.
+static void AlignAlternateToolbar( CBandWindow *band, int width )
+{
+	HWND toolbar=band->GetToolbar();
+	if (GetWindowLongPtr(toolbar,GWL_EXSTYLE)&WS_EX_LAYOUTRTL)
+		return;
+	int left=0, span=0;
+	if (!GetAlternateButtonSpan(toolbar,left,span)) return;
+	int freeWidth=max(0,width-span);
+	int indent=GetSettingBool(L"RightAlignAlternateToolbar")?freeWidth:0;
+	HWND grip=GetDlgItem(toolbar,ALTERNATE_GRIP_ID);
+	int gripWidth=GetAlternateGripWidth(toolbar);
+	bool movable=GetSettingBool(L"MovableAlternateToolbar");
+	if (!movable && grip)
+	{
+		DestroyWindow(grip);
+		grip=NULL;
+	}
+	if (movable && gripWidth>0 && freeWidth>=gripWidth)
+	{
+		if (!grip)
+		{
+			int position=GetSettingBool(L"RightAlignAlternateToolbar")?ALTERNATE_POSITION_SCALE:0;
+			CRegKey key;
+			DWORD saved=0;
+			if (key.Open(HKEY_CURRENT_USER,GetSettingsRegPath(),KEY_READ)==ERROR_SUCCESS &&
+				key.QueryDWORDValue(L"AlternateToolbarPosition",saved)==ERROR_SUCCESS &&
+				saved<=ALTERNATE_POSITION_SCALE)
+				position=(int)saved;
+			grip=CreateWindowEx(0,L"STATIC",NULL,WS_CHILD|WS_CLIPSIBLINGS|SS_NOTIFY,
+				0,0,0,0,toolbar,(HMENU)(INT_PTR)ALTERNATE_GRIP_ID,g_Instance,NULL);
+			if (grip)
+			{
+				AlternateGripState *state=new AlternateGripState{band,position,position,0,false};
+				if (!SetWindowSubclass(grip,AlternateGripProc,0,(DWORD_PTR)state))
+				{
+					delete state;
+					DestroyWindow(grip);
+					grip=NULL;
+				}
+			}
+		}
+		DWORD_PTR data=0;
+		if (grip && GetWindowSubclass(grip,AlternateGripProc,0,&data))
+		{
+			AlternateGripState *state=(AlternateGripState*)data;
+			indent=gripWidth+MulDiv(freeWidth-gripWidth,state->position,ALTERNATE_POSITION_SCALE);
+			RECT client={}, current={};
+			GetClientRect(toolbar,&client);
+			GetWindowRect(grip,&current);
+			MapWindowPoints(NULL,toolbar,(POINT*)&current,2);
+			if (!IsWindowVisible(grip) || current.left!=indent-gripWidth ||
+				current.right!=indent || current.bottom!=client.bottom)
+				SetWindowPos(grip,HWND_TOP,indent-gripWidth,0,gripWidth,client.bottom,SWP_NOACTIVATE|SWP_SHOWWINDOW);
+		}
+	}
+	else if (grip)
+	{
+		ShowWindow(grip,SW_HIDE);
+		if (GetCapture()==grip) ReleaseCapture();
+	}
+	if (left!=indent)
 	{
 		::SendMessage(toolbar,TB_SETINDENT,indent,0);
 		InvalidateRect(toolbar,NULL,TRUE);
@@ -1666,7 +1845,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 			return false;
 		if (EqualRect(&rc,&m_AlternateReserved) && rc.right==client.right)
 		{
-			AlignAlternateToolbar(toolbar,rc.right);
+			AlignAlternateToolbar(m_AlternateBand,rc.right);
 			return true;
 		}
 		if (rc.top!=0 || rc.left!=0 || rc.right!=client.right || rc.bottom>client.bottom || rc.bottom<100 || height>rc.bottom/2)
@@ -1680,7 +1859,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		m_AlternateReserved=reserved;
 		::SetWindowPos(m_AlternateBand->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 		::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height-1,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-		AlignAlternateToolbar(toolbar,rc.right);
+		AlignAlternateToolbar(m_AlternateBand,rc.right);
 		InvalidateRect(m_AlternateBand->m_hWnd,NULL,FALSE);
 		// Queue a repaint only after repairing the native content rectangle.
 		RedrawWindow(view,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
@@ -1729,7 +1908,7 @@ bool CExplorerBHO::LayoutAlternateBand( void )
 		SetWindowSubclass(view,AlternateViewProc,(UINT_PTR)this,0);
 	::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW);
 	::SetWindowPos(toolbar,HWND_TOP,0,0,rc.right,height-1,SWP_NOACTIVATE|SWP_SHOWWINDOW);
-	AlignAlternateToolbar(toolbar,rc.right);
+	AlignAlternateToolbar(band,rc.right);
 	InvalidateRect(band->m_hWnd,NULL,FALSE);
 	band->UpdateToolbar();
 	return true;
