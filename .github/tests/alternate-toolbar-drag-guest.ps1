@@ -346,6 +346,49 @@ function TestResize($window,[string]$folder) {
     $state.ResizeTests+=@($record)
     Publish 'RESIZE_TEST_RECORDED'
 }
+function TestNarrowToolbar($window) {
+    $record=[ordered]@{Passed=$false;Checks=@()}
+    $state.NarrowToolbar=$record
+    $top=[IntPtr][long]$window.HWND
+    ActivateTestExplorer $top
+    $outer=New-Object 'BandProbe+Rect'
+    Require ([BandProbe]::GetWindowRect($top,[ref]$outer)) 'Cannot read original window dimensions'
+    $width=$outer.Right-$outer.Left
+    $height=$outer.Bottom-$outer.Top
+    $original=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($original.Count -eq 1) 'Expected one toolbar before narrowing'
+    $initialWidth=$original[0].Toolbar.Right-$original[0].Toolbar.Left
+    $toolbar=$original[0].Toolbar.Handle
+    $root='HKCU:\Software\OpenShell\ClassicExplorer'
+    $record.Before=(Get-ItemProperty $root -Name AlternateToolbarPosition).AlternateToolbarPosition
+    Require ($record.Before -eq $state.ExpectedPosition) 'Unexpected position before narrowing'
+    try {
+        $target=[int][Math]::Floor($width*0.70)
+        Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,0,0,$target,$height,0x0016)) 'Cannot narrow Explorer window'
+        Start-Sleep -Seconds 3
+        Snapshot $window 'NARROW WINDOW' $true
+        $layout=@($state.ResizeSnapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+        Require ($layout.Count -eq 1 -and $layout[0].Toolbar.Handle -eq $toolbar) 'Toolbar lost or recreated during narrowing'
+        $narrowWidth=$layout[0].Toolbar.Right-$layout[0].Toolbar.Left
+        Require ($narrowWidth -lt $initialWidth) 'Explorer did not actually become narrower'
+        CheckToolbarAlignment $layout[0] 'NARROW WINDOW'
+        $record.Checks+=@{Label='NARROW';Width=$narrowWidth;Toolbar=$toolbar;Passed=$true}
+    }finally{
+        Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,0,0,$width,$height,0x0016)) 'Cannot restore original Explorer dimensions'
+        Start-Sleep -Seconds 3
+    }
+    Snapshot $window 'NARROW RESTORED' $true
+    $layout=@($state.ResizeSnapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layout.Count -eq 1 -and $layout[0].Toolbar.Handle -eq $toolbar) 'Toolbar lost after restoring narrow window'
+    $restoredWidth=$layout[0].Toolbar.Right-$layout[0].Toolbar.Left
+    Require ($restoredWidth -eq $initialWidth) 'Toolbar width not restored'
+    CheckToolbarAlignment $layout[0] 'NARROW RESTORED'
+    $record.Checks+=@{Label='RESTORED';Width=$restoredWidth;Toolbar=$toolbar;Passed=$true}
+    $record.After=(Get-ItemProperty $root -Name AlternateToolbarPosition).AlternateToolbarPosition
+    Require ($record.Before -eq $record.After) 'Narrow resize changed saved position'
+    $record.Passed=$true
+    Publish 'NARROW_TOOLBAR_PASS'
+}
 # Read the active address from the actual focused UI, not a possibly inactive
 # Shell.Windows COM object that shares the same CabinetWClass HWND.
 function FocusExplorerAddress($keys,[IntPtr]$top,[string]$operation) {
@@ -897,6 +940,7 @@ public static class BandProbe {
         }
         TestUpButton $window $folder
         TestResize $window $folder
+        if($state.Movable -and $state.ExpectedDPI -eq 96 -and $folder -eq 'C:\Windows'){TestNarrowToolbar $window}
     }
     TestHistory $window
     TestTabs $window

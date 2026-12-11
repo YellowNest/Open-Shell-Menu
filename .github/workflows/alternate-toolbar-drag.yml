@@ -90,6 +90,10 @@ jobs:
             movable: 1
             dark: 1
             dpi: 144
+          - alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 192
     steps:
       - uses: actions/checkout@v4
         with:
@@ -209,7 +213,17 @@ jobs:
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
           print('ALIGNMENT_RESULTS',alignment)
-          assert len(alignment)==(10 if r['Movable'] else 6) and all(t['Passed'] for t in alignment),alignment
+          narrow_expected=r['Movable'] and int(os.environ['EXPECTED_DPI'])==96
+          assert len(alignment)==(10 if r['Movable'] else 6)+(2 if narrow_expected else 0) and all(t['Passed'] for t in alignment),alignment
+          if narrow_expected:
+              narrow=r['NarrowToolbar']
+              assert narrow['Passed'] and narrow['Before']==narrow['After'],narrow
+              checks=narrow['Checks']
+              assert [c['Label'] for c in checks]==['NARROW','RESTORED'] and all(c['Passed'] for c in checks),narrow
+              assert checks[0]['Width']<checks[1]['Width'] and checks[0]['Toolbar']==checks[1]['Toolbar'],narrow
+              print('NARROW_TOOLBAR_PASS',narrow)
+          else:
+              assert not r.get('NarrowToolbar'),r.get('NarrowToolbar')
           assert r['Movable']==bool(int(os.environ['EXPECTED_MOVABLE']))
           drag=r['DragTests']
           print('DRAG_RESULTS',drag)
