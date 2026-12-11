@@ -317,6 +317,10 @@ function TestResize($window,[string]$folder) {
         Require ($original.Count -eq 1) 'Expected exactly one initial toolbar'
         $originalWidth=$original[0].Host.Right-$original[0].Host.Left
         $record.OriginalHostWidth=$originalWidth
+        $record.ScreenWidth=[BandProbe]::GetSystemMetrics(0)
+        $record.InitialMaximized=[BandProbe]::IsZoomed($top)
+        Require (-not $record.InitialMaximized) 'Explorer fixture must initially be restored'
+        $record.WidthSaturated=($state.ExpectedDPI -eq 192 -and [Math]::Abs($originalWidth-$record.ScreenWidth) -le 3)
         $record.OriginalToolbar=$original[0].Toolbar.Handle
         foreach($mode in @('MAXIMIZED','RESTORED')){
             $cmd=if($mode -eq 'MAXIMIZED'){3}else{9}
@@ -335,8 +339,16 @@ function TestResize($window,[string]$folder) {
                 $check.ToolbarWidth=$l.Toolbar.Right-$l.Toolbar.Left
                 $check.FitsHost=$l.FitsHost
                 $check.SeparateFromContent=$l.SeparateFromContent
-                $check.ExpectedWidthChange=if($mode -eq 'MAXIMIZED'){$check.HostWidth -gt $originalWidth}else{$check.HostWidth -eq $originalWidth}
-                $check.Passed=($sample.Hwnd -eq $baseline.Hwnd -and $check.Toolbar -eq $record.OriginalToolbar -and $check.FitsHost -and $check.SeparateFromContent -and $check.ToolbarWidth -eq $check.HostWidth -and $check.ExpectedWidthChange)
+                $check.ActualMaximized=[BandProbe]::IsZoomed($top)
+                $check.WindowStateCorrect=($check.ActualMaximized -eq ($mode -eq 'MAXIMIZED'))
+                # At 200% DPI a restored window may already span the entire
+                # physical display. Still require real maximize/restore state,
+                # exact screen-width evidence and preserved toolbar geometry.
+                $check.ExpectedWidthChange=if($mode -eq 'MAXIMIZED'){
+                    ($check.HostWidth -gt $originalWidth -or ($record.WidthSaturated -and $check.HostWidth -eq $originalWidth))
+                }else{$check.HostWidth -eq $originalWidth}
+                $check.WidthIncreased=($check.HostWidth -gt $originalWidth)
+                $check.Passed=($sample.Hwnd -eq $baseline.Hwnd -and $check.Toolbar -eq $record.OriginalToolbar -and $check.FitsHost -and $check.SeparateFromContent -and $check.ToolbarWidth -eq $check.HostWidth -and $check.ExpectedWidthChange -and $check.WindowStateCorrect)
             }
             $record.Checks+=@($check)
         }
@@ -699,6 +711,8 @@ public static class BandProbe {
     public static IntPtr Hit(int x,int y) {return WindowFromPoint(new Point {X=x,Y=y});}
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool IsProcessDPIAware();
     [DllImport("user32.dll",SetLastError=true)] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -913,6 +927,10 @@ public static class BandProbe {
     foreach($folder in @('C:\Windows','C:\Users')){
         $window=WaitFolder $shell $folder
         Start-Sleep -Seconds 12
+        $top=[IntPtr][long]$window.HWND
+        [void][BandProbe]::ShowWindow($top,9)
+        Start-Sleep -Seconds 2
+        Require (-not [BandProbe]::IsZoomed($top)) 'Cannot restore Explorer before baseline snapshot'
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
         $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}

@@ -1,4 +1,4 @@
-name: Extended DPI and alignment coverage using verified installer
+name: Verify 200 percent DPI with actual maximize and restore states
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-dpi-extended
+      - research/alternate-toolbar-maximize-200
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -24,37 +24,29 @@ jobs:
       matrix:
         include:
           - alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
-          - alignment: 1
-            movable: 1
+            movable: 0
             dark: 0
             dpi: 192
           - alignment: 1
             movable: 0
             dark: 1
-            dpi: 120
+            dpi: 192
           - alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 144
+            movable: 1
+            dark: 1
+            dpi: 192
           - alignment: 1
-            movable: 0
+            movable: 1
+            dark: 0
+            dpi: 192
+          - alignment: 1
+            movable: 1
             dark: 1
             dpi: 192
           - alignment: 0
-            movable: 0
+            movable: 1
             dark: 0
-            dpi: 120
-          - alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 144
+            dpi: 192
     steps:
       - uses: actions/checkout@v4
         with:
@@ -246,6 +238,14 @@ jobs:
           print('UP_BUTTON_NAVIGATION_PASS (26H2 regression; other commands unverified)')
           resize=r.get('ResizeTests',[])
           assert len(resize)==2, 'Missing resize results'
+          for fixture in resize:
+              assert fixture['InitialMaximized'] is False,fixture
+              checks=fixture['Checks']
+              assert [c['ActualMaximized'] for c in checks]==[True,False],fixture
+              assert all(c['WindowStateCorrect'] for c in checks),fixture
+              if not checks[0]['WidthIncreased']:
+                  assert fixture['WidthSaturated'] and abs(fixture['OriginalHostWidth']-fixture['ScreenWidth'])<=3,fixture
+              print('ACTUAL_WINDOW_STATE_PASS',fixture)
           for t in resize:
             assert len(t.get('Checks',[]))==2 and t['Passed'], t
           print('RESIZE_RESTORE_PASS (26H2 regression)')
