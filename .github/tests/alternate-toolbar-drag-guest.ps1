@@ -742,8 +742,9 @@ function WaitFolder($shell,[string]$path) {
     throw "Explorer did not expose folder $path through Shell.Windows"
 }
 try {
-    Publish 'WAIT_DESKTOP'
+    $state.DpiResumeMarkerPresent=Test-Path 'C:\OEM\issue2365-dpi-restart.txt'
     $state.ScriptSession=(Get-Process -Id $PID).SessionId
+    Publish 'WAIT_DESKTOP'
     $state.TracePath=$trace
     $state.PowerShellVersion=$PSVersionTable.PSVersion.ToString()
     Require ($state.ScriptSession -ne 0) 'Guest script is running outside the interactive desktop'
@@ -937,13 +938,30 @@ public static class BandProbe {
         New-ItemProperty -Path $desktop -Name LogPixels -PropertyType DWord -Value $state.ExpectedDPI -Force|Out-Null
         # Apply the requested scale in a fresh interactive logon, before installing
         # the candidate or collecting any measurements. A marker prevents loops.
+        # Resume in the same interactive account using a logon trigger rather than
+        # RunOnce, which can be consumed before the test process starts.
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal=New-Object Security.Principal.WindowsPrincipal($identity)
+        $level=if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){'Highest'}else{'Limited'}
+        $taskName='OpenShellDpiRegression'
+        $action=New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument '-NoProfile -STA -WindowStyle Minimized -ExecutionPolicy Bypass -File C:\OEM\issue2365-guest.ps1'
+        $trigger=New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+        $taskPrincipal=New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel $level
+        $taskSettings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $taskPrincipal -Settings $taskSettings -Force|Out-Null
+        $registered=Get-ScheduledTask -TaskName $taskName
+        $state.DpiResumeTask=@{Name=$registered.TaskName;User=$registered.Principal.UserId;LogonType=[string]$registered.Principal.LogonType;RunLevel=[string]$registered.Principal.RunLevel;State=[string]$registered.State}
         $state.ExpectedDPI | Set-Content $dpiMarker -Encoding ASCII
-        $runOnce='HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
-        New-Item -Path $runOnce -Force|Out-Null
-        New-ItemProperty -Path $runOnce -Name OpenShellDpiRegression -PropertyType String -Value 'powershell.exe -NoProfile -STA -WindowStyle Minimized -ExecutionPolicy Bypass -File C:\OEM\issue2365-guest.ps1' -Force|Out-Null
         Publish 'RESTARTING_FOR_DPI'
         Restart-Computer -Force
         exit
+    }
+    if(Test-Path $dpiMarker){
+        $resumeTask=Get-ScheduledTask -TaskName 'OpenShellDpiRegression' -ErrorAction SilentlyContinue
+        Require ($null -ne $resumeTask) 'DPI resume task missing after restart'
+        $resumeInfo=Get-ScheduledTaskInfo -TaskName 'OpenShellDpiRegression'
+        $state.DpiResumeTask=@{Name=$resumeTask.TaskName;State=[string]$resumeTask.State;LastRunTime=$resumeInfo.LastRunTime.ToString('o');LastTaskResult=$resumeInfo.LastTaskResult}
+        Unregister-ScheduledTask -TaskName 'OpenShellDpiRegression' -Confirm:$false
     }
     Publish 'SESSION_DPI_VERIFIED'
     Copy-Item ($source+'setup.exe') C:\OEM\setup.exe -Force
@@ -1051,6 +1069,19 @@ public static class BandProbe {
         if(-not $state.Contains('LayoutObservations')){$state.LayoutObservations=@()}
         $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
         Publish 'LAYOUT_OBSERVATION_RECORDED'
+        # Preserve the original four observations. Capture a separate, bounded
+        # series only when the initial independent toolbar is absent.
+        if($independent.Count -ne 1){
+            if(-not $state.Contains('DelayedLayoutObservations')){$state.DelayedLayoutObservations=@()}
+            foreach($delay in @(5,10,15)){
+                Start-Sleep -Seconds $delay
+                Snapshot $window ($folder+': delayed visibility diagnostic')
+                $delayed=$state.Snapshots[-1]
+                $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
+                $state.DelayedLayoutObservations+=@{Folder=$folder;WaitSeconds=$delay;Snapshot=$delayed}
+                Publish 'DELAYED_LAYOUT_OBSERVATION_RECORDED'
+            }
+        }
     }
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{

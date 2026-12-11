@@ -1,4 +1,4 @@
-name: Compare mixed toolbar activation across 25H2 variants
+name: Compare separator activation and delayed visibility on 25H2
 
 permissions:
   contents: read
@@ -25,58 +25,58 @@ jobs:
         include:
           - variant: baseline
             os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 0
             movable: 0
             dark: 1
-            dpi: 144
+            dpi: 120
           - variant: baseline
             os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-          - variant: baseline
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
+            movable: 0
             dark: 0
-            dpi: 144
+            dpi: 120
           - variant: baseline
             os: 25H2
-            profile: labels
+            profile: separator
             alignment: 0
-            movable: 1
+            movable: 0
             dark: 1
-            dpi: 144
-          - variant: combined
+            dpi: 96
+          - variant: baseline
             os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 0
             movable: 0
             dark: 1
             dpi: 144
           - variant: combined
             os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 0
-            movable: 1
+            movable: 0
             dark: 1
-            dpi: 144
+            dpi: 120
           - variant: combined
             os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 0
-            movable: 1
+            movable: 0
             dark: 0
-            dpi: 144
+            dpi: 120
           - variant: combined
             os: 25H2
-            profile: labels
+            profile: separator
             alignment: 0
-            movable: 1
+            movable: 0
+            dark: 1
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 0
             dark: 1
             dpi: 144
     steps:
@@ -242,6 +242,10 @@ jobs:
           assert len(r['Snapshots'])==4 and len(r['Calls'])==2
           from pathlib import Path
           assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
+          print('DPI_RESUME',r.get('DpiResumeMarkerPresent'),r.get('DpiResumeTask'),r.get('SessionDPI'))
+          for observation in r.get('DelayedLayoutObservations',[]):
+              sample=observation['Snapshot']
+              print('DELAYED_LAYOUT',observation['Folder'],observation['WaitSeconds'],sample['BandWindows'],sample['ConfirmedToolbars'],sample['AlternateLayout'])
           print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
           print('NOTE: successful job means observation collected, not that toolbar functionality passed')
           PY
