@@ -1,4 +1,4 @@
-name: Combined installer OldExplorer and ExplorerPatcher validation
+name: Combined installer legacy light theme validation
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/combined-toolbar-position-legacy
+      - research/combined-toolbar-position-legacy-light
     paths:
       - '.github/workflows/alternate-toolbar-legacy.yml'
       - '.github/tests/issue2365-target-install.bat'
@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        dark: [1]
+        dark: [0]
     steps:
       - uses: actions/checkout@v4
         with:
