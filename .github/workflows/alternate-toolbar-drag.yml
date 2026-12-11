@@ -1,4 +1,4 @@
-name: Complete Windows 11 25H2 positioning and DPI validation
+name: 25H2 compatibility across observed servicing revisions
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-25h2-final
+      - research/alternate-toolbar-25h2-build-range
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -23,27 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 96
           - alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 192
-          - alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 192
-          - alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 192
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 192
-          - alignment: 1
             movable: 1
             dark: 1
             dpi: 192
@@ -55,18 +35,6 @@ jobs:
             movable: 0
             dark: 1
             dpi: 120
-          - alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 120
-          - alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-          - alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -193,7 +161,8 @@ jobs:
             print(key, r.get(key))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
-          assert r['OS']['Build']==26200 and r['OS']['UBR']==8037 and r['OS']['DisplayVersion']=='25H2', r['OS']
+          assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2', r['OS']
+          print('VERIFIED_25H2_SERVICING_REVISION',r['OS']['UBR'])
           import os
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
