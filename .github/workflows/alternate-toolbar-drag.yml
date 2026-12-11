@@ -1,4 +1,4 @@
-name: Custom toolbar buttons, separators, labels and dropdown layout
+name: Customized toolbar 25H2 compatibility and dropdown interaction
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/combined-toolbar-custom-layouts
+      - research/combined-toolbar-custom-interaction
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -23,86 +23,114 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - profile: separator
+          - os: 25H2
+            profile: separator
             alignment: 0
             movable: 1
             dark: 0
             dpi: 96
-          - profile: separator
+          - os: 25H2
+            profile: separator
             alignment: 1
             movable: 0
             dark: 0
             dpi: 120
-          - profile: separator
+          - os: 25H2
+            profile: separator
             alignment: 0
             movable: 1
             dark: 1
             dpi: 144
-          - profile: separator
+          - os: 25H2
+            profile: separator
             alignment: 1
             movable: 1
             dark: 1
             dpi: 192
-          - profile: labels
+          - os: 25H2
+            profile: labels
             alignment: 1
             movable: 1
             dark: 1
             dpi: 96
-          - profile: labels
+          - os: 25H2
+            profile: labels
             alignment: 0
             movable: 0
             dark: 1
             dpi: 120
-          - profile: labels
+          - os: 25H2
+            profile: labels
             alignment: 1
             movable: 1
             dark: 0
             dpi: 144
-          - profile: labels
+          - os: 25H2
+            profile: labels
             alignment: 0
             movable: 1
             dark: 0
             dpi: 192
-          - profile: dropdown
+          - os: 25H2
+            profile: dropdown
             alignment: 0
             movable: 1
             dark: 0
             dpi: 96
-          - profile: dropdown
+          - os: 25H2
+            profile: dropdown
             alignment: 1
             movable: 0
             dark: 0
             dpi: 120
-          - profile: dropdown
+          - os: 25H2
+            profile: dropdown
             alignment: 0
             movable: 1
             dark: 1
             dpi: 144
-          - profile: dropdown
+          - os: 25H2
+            profile: dropdown
             alignment: 1
             movable: 1
             dark: 1
             dpi: 192
-          - profile: mixed
+          - os: 25H2
+            profile: mixed
             alignment: 1
             movable: 1
             dark: 1
             dpi: 96
-          - profile: mixed
+          - os: 25H2
+            profile: mixed
             alignment: 0
             movable: 0
             dark: 1
             dpi: 120
-          - profile: mixed
+          - os: 25H2
+            profile: mixed
             alignment: 1
             movable: 1
             dark: 0
             dpi: 144
-          - profile: mixed
+          - os: 25H2
+            profile: mixed
             alignment: 0
             movable: 1
             dark: 0
             dpi: 192
+          - os: 26H2
+            profile: dropdown
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 96
+          - os: 26H2
+            profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -142,6 +170,7 @@ jobs:
           EXPECTED_DARK: ${{ matrix.dark }}
           EXPECTED_DPI: ${{ matrix.dpi }}
           EXPECTED_PROFILE: ${{ matrix.profile }}
+          EXPECTED_OS: ${{ matrix.os }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
@@ -160,6 +189,7 @@ jobs:
           printf '%s\n' "$EXPECTED_DARK" > "$ROOT/shared/dark.txt"
           printf '%s\n' "$EXPECTED_DPI" > "$ROOT/shared/dpi.txt"
           printf '%s\n' "$EXPECTED_PROFILE" > "$ROOT/shared/profile.txt"
+          printf '%s\n' "$EXPECTED_OS" > "$ROOT/shared/os.txt"
           df -h "$ROOT"
           free -h
           download_verified() {
@@ -184,16 +214,22 @@ jobs:
             echo "Unable to download verified $(basename "$target")" >&2
             return 1
           }
-          download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
+          media=()
+          version=11
+          if [[ "$EXPECTED_OS" == "26H2" ]]; then
+            download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
+            media=(-v "$ROOT/26h2.iso:/custom.iso:ro")
+            version=11e
+          fi
           image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
           sudo docker pull "$image"
           PASS="$(openssl rand -hex 16)"
           sudo docker run -d --name issue2365-win11 \
             --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
             -p 127.0.0.1:8006:8006 \
-            -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e VERSION="$version" -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
             -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
-            -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            "${media[@]}" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
             "$image"
           for i in $(seq 1 400); do
             if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
@@ -229,10 +265,16 @@ jobs:
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
           for key in ('Stage','OS','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
+          print('DROPDOWN_DIAGNOSTICS',r.get('DropdownTests'))
+          for sample in r.get('Snapshots',[]):
+              print('TOOLBAR_SNAPSHOT',sample.get('Label'),sample.get('ConfirmedToolbars'),sample.get('BandWindows'),sample.get('AlternateLayout'))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
-          assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2', r['OS']
           import os
+          if os.environ['EXPECTED_OS']=='25H2':
+              assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2',r['OS']
+          else:
+              assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2',r['OS']
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
           print('ALIGNMENT_RESULTS',alignment)
@@ -242,6 +284,12 @@ jobs:
           assert all(len(t['Rects'])==expected_count and t['ButtonCount']==expected_count for t in alignment),alignment
           assert all(all(a['Right']<=b['Left'] for a,b in zip(t['Rects'],t['Rects'][1:])) for t in alignment),alignment
           print('CUSTOM_TOOLBAR_LAYOUT_PASS',profile,expected_count)
+          if profile in ('dropdown','mixed'):
+              menus=r['DropdownTests']
+              assert len(menus)==1 and all(t['Passed'] and t['MouseHit']==t['Toolbar'] and t['OwnerRoot']==t['ExplorerRoot'] and t['MenuOpened'] and t['MenuDismissed'] and t['Before']==t['After'] for t in menus),menus
+              print('NATIVE_DROPDOWN_OPEN_DISMISS_PASS',menus)
+          else:
+              assert not r.get('DropdownTests'),r.get('DropdownTests')
           narrow_expected=r['Movable'] and int(os.environ['EXPECTED_DPI'])==96
           assert len(alignment)==(10 if r['Movable'] else 6)+(2 if narrow_expected else 0) and all(t['Passed'] for t in alignment),alignment
           if narrow_expected:
@@ -355,7 +403,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: custom-toolbar-${{ matrix.profile }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
+          name: custom-interaction-${{ matrix.os }}-${{ matrix.profile }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

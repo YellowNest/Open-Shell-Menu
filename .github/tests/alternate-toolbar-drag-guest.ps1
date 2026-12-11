@@ -229,6 +229,64 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position,[switch]$Cancel) {
     $state.DragTests+=@{Target=$position;Saved=$saved;Passed=$true;InputMode='MOUSE';Grip=$grip.ToInt64()}
     Publish 'DRAG_RECORDED'
 }
+function TestCustomizedDropdown($layout,[IntPtr]$top) {
+    $toolbar=[IntPtr][long]$layout.Toolbar.Handle
+    $record=[ordered]@{Passed=$false;Toolbar=$toolbar.ToInt64();ExplorerRoot=$top.ToInt64();MenuOpened=$false;MenuDismissed=$false}
+    $state.DropdownTests=@($record)
+    $menuActive=$false
+    try {
+        ActivateTestExplorer $top
+        $count=[BandProbe]::ToolbarQuery($toolbar,0x418,0)
+        Require ($count -eq $state.ExpectedButtonCount) 'Unexpected dropdown fixture button count'
+        $button=[BandProbe]::ButtonRect($toolbar,[uint32]($count-1))
+        $first=[BandProbe]::ButtonRect($toolbar,0)
+        $record.Before=@{First=$first.Left;Last=$button.Right}
+        $gui=[BandProbe]::ReadGUI($toolbar)
+        Require (($gui.Flags -band 0x1C) -eq 0) 'Menu already active before dropdown click'
+        $point=[BandProbe]::ScreenPoint($toolbar,($button.Right-5),[int][Math]::Floor(($button.Top+$button.Bottom)/2))
+        $hit=[BandProbe]::Hit($point.X,$point.Y)
+        $record.MouseHit=$hit.ToInt64()
+        Require ($hit -eq $toolbar -and [BandProbe]::GetForegroundWindow() -eq $top) 'Dropdown arrow is not exposed for mouse input'
+        Require ([BandProbe]::SetCursorPos($point.X,$point.Y)) 'Cannot move cursor to dropdown arrow'
+        Start-Sleep -Milliseconds 150
+        Require ([BandProbe]::Hit($point.X,$point.Y) -eq $toolbar) 'Dropdown arrow became occluded'
+        [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+        [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+        for($i=0;$i -lt 30;$i++){
+            $gui=[BandProbe]::ReadGUI($toolbar)
+            $menuActive=(($gui.Flags -band 0x1C) -ne 0)
+            if($menuActive -and $gui.MenuOwner -ne [IntPtr]::Zero){break}
+            Start-Sleep -Milliseconds 200
+        }
+        $record.MenuFlags=$gui.Flags
+        $record.MenuOwner=$gui.MenuOwner.ToInt64()
+        $record.OwnerRoot=[BandProbe]::GetAncestor($gui.MenuOwner,2).ToInt64()
+        $record.MenuOpened=($menuActive -and $record.OwnerRoot -eq $top.ToInt64())
+        Publish 'DROPDOWN_MENU_OBSERVED'
+        Require $record.MenuOpened 'Actual click did not open an Explorer-owned dropdown menu'
+        [BandProbe]::keybd_event(0x1B,0,0,[UIntPtr]::Zero)
+        [BandProbe]::keybd_event(0x1B,0,2,[UIntPtr]::Zero)
+        for($i=0;$i -lt 30;$i++){
+            $gui=[BandProbe]::ReadGUI($toolbar)
+            $menuActive=(($gui.Flags -band 0x1C) -ne 0)
+            if(-not $menuActive){break}
+            Start-Sleep -Milliseconds 200
+        }
+        $record.MenuDismissed=(-not $menuActive)
+        Require $record.MenuDismissed 'Dropdown did not dismiss on Escape'
+        $afterFirst=[BandProbe]::ButtonRect($toolbar,0)
+        $afterLast=[BandProbe]::ButtonRect($toolbar,[uint32]($count-1))
+        $record.After=@{First=$afterFirst.Left;Last=$afterLast.Right}
+        Require ($record.Before.First -eq $record.After.First -and $record.Before.Last -eq $record.After.Last) 'Dropdown interaction changed toolbar alignment'
+        $record.Passed=$true
+        Publish 'NATIVE_DROPDOWN_OPEN_DISMISS_PASS'
+    }finally{
+        if($menuActive){
+            [BandProbe]::keybd_event(0x1B,0,0,[UIntPtr]::Zero)
+            [BandProbe]::keybd_event(0x1B,0,2,[UIntPtr]::Zero)
+        }
+    }
+}
 function TestUpButton($window,[string]$folder) {
     $record=[ordered]@{Folder=$folder;Expected='C:\';Passed=$false;InputMode='NOT_SENT';CommandDispatchPassed=$false}
     $raised=$false
@@ -757,6 +815,21 @@ public static class BandProbe {
     }
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [StructLayout(LayoutKind.Sequential)] public struct GuiThreadInfo {
+        public uint Size, Flags;
+        public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+        public Rect CaretRect;
+    }
+    [DllImport("user32.dll",SetLastError=true)] static extern bool GetGUIThreadInfo(uint threadId,ref GuiThreadInfo info);
+    public static GuiThreadInfo ReadGUI(IntPtr hwnd) {
+        uint pid;
+        uint thread=GetWindowThreadProcessId(hwnd,out pid);
+        GuiThreadInfo info=new GuiThreadInfo();
+        info.Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo));
+        if(thread==0 || !GetGUIThreadInfo(thread,ref info))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return info;
+    }
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
     [DllImport("user32.dll")] public static extern uint GetSysColor(int index);
@@ -847,6 +920,12 @@ public static class BandProbe {
         if(-not $source){Start-Sleep -Seconds 2}
     }
     Require ([bool]$source) 'Installer unavailable'
+    $expectedOS=(Get-Content ($source+'os.txt') -TotalCount 1).Trim()
+    if($expectedOS -eq '25H2'){
+        Require ($state.OS.Build -eq 26200 -and $state.OS.UBR -in @(6584,8037) -and $state.OS.DisplayVersion -eq '25H2') 'Unexpected Windows 25H2 servicing revision'
+    }else{
+        Require ($expectedOS -eq '26H2' -and $state.OS.Build -eq 26300 -and $state.OS.UBR -eq 9457 -and $state.OS.DisplayVersion -eq '26H2') 'Unexpected Windows 26H2 servicing revision'
+    }
     $state.ExpectedDPI=[int](Get-Content ($source+'dpi.txt') -TotalCount 1).Trim()
     Require ($state.ExpectedDPI -in @(96,120,144,192)) 'Unsupported DPI fixture'
     $state.SessionDPI=[BandProbe]::GetDpiForSystem()
@@ -974,6 +1053,9 @@ public static class BandProbe {
                 TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) $position
             }
             TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) 800 -Cancel
+        }
+        if($folder -eq 'C:\Windows' -and $state.ToolbarProfile -in @('dropdown','mixed')){
+            TestCustomizedDropdown $alignmentLayout[0] ([IntPtr][long]$window.HWND)
         }
         TestUpButton $window $folder
         TestResize $window $folder
