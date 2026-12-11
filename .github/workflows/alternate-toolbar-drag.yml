@@ -1,4 +1,4 @@
-name: Complement mixed toolbar controls at 150 and 200 percent DPI
+name: Verify interactive DPI resume and incomplete toolbar cases
 
 permissions:
   contents: read
@@ -24,29 +24,53 @@ jobs:
       matrix:
         include:
           - os: 25H2
-            profile: mixed
-            alignment: 1
-            movable: 0
+            profile: labels
+            alignment: 0
+            movable: 1
             dark: 1
             dpi: 144
           - os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 0
             movable: 0
-            dark: 0
-            dpi: 144
-          - os: 25H2
-            profile: mixed
+            dark: 1
+            dpi: 120
+          - os: 26H2
+            profile: separator
             alignment: 1
             movable: 1
             dark: 0
-            dpi: 192
+            dpi: 144
+          - os: 26H2
+            profile: dropdown
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 96
           - os: 25H2
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 144
+          - os: 26H2
             profile: mixed
             alignment: 1
             movable: 0
             dark: 1
             dpi: 192
+          - os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 96
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
+            dark: 1
+            dpi: 96
     steps:
       - uses: actions/checkout@v4
         with:
@@ -179,7 +203,7 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+          for key in ('Stage','OS','DpiResumeMarkerPresent','ScriptSession','ScriptIdentity','DpiResumeTask','ExpectedDPI','SessionDPI','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
           print('DROPDOWN_DIAGNOSTICS',r.get('DropdownTests'))
           for sample in r.get('Snapshots',[]):
