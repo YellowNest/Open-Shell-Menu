@@ -976,6 +976,7 @@ public static class BandProbe {
     New-Item -Path $settings -Force|Out-Null
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
     $testItems=[string[]]@('Items=UpItem,BackItem,ForwardItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3','BackItem.Command=back','BackItem.Icon=,2','BackItem.IconDisabled=,3','ForwardItem.Command=forward','ForwardItem.Icon=,2','ForwardItem.IconDisabled=,3')
+    $state.Variant=(Get-Content ($source+'variant.txt') -TotalCount 1).Trim()
     $state.ToolbarProfile=(Get-Content ($source+'profile.txt') -TotalCount 1).Trim()
     $state.ExpectedButtonCount=3
     $testItems=@($testItems)
@@ -1044,45 +1045,14 @@ public static class BandProbe {
         Start-Sleep -Seconds 12
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
-        $alignmentLayout=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
-        Require ($alignmentLayout.Count -eq 1) 'Expected exactly one toolbar before alignment check'
-        CheckToolbarAlignment $alignmentLayout[0] ($folder+': INITIAL')
-        TestToolbarDivider $alignmentLayout[0] ([IntPtr][long]$window.HWND) ($folder+': DIVIDER')
-        if($state.Movable -and $folder -eq 'C:\Windows'){
-            foreach($position in @(0,1000,400)){
-                TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) $position
-            }
-            TestToolbarDrag $alignmentLayout[0] ([IntPtr][long]$window.HWND) 800 -Cancel
-        }
-        if($folder -eq 'C:\Windows' -and $state.ToolbarProfile -in @('dropdown','mixed')){
-            TestCustomizedDropdown $alignmentLayout[0] ([IntPtr][long]$window.HWND)
-        }
-        TestUpButton $window $folder
-        TestResize $window $folder
-        if($state.Movable -and $state.ExpectedDPI -eq 96 -and $folder -eq 'C:\Windows'){TestNarrowToolbar $window}
+        $sample=$state.Snapshots[-1]
+        $visible=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+        $independent=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+        if(-not $state.Contains('LayoutObservations')){$state.LayoutObservations=@()}
+        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
+        Publish 'LAYOUT_OBSERVATION_RECORDED'
     }
-    TestHistory $window
-    TestTabs $window
-    if($state.Movable){TestPositionAfterExplorerRestart}
-    Publish 'READING_TRACE'
-    $state.Trace=@(ReadTrace)
-    Publish 'TRACE_CAPTURED'
-    $state.VisibleBandWrappers=@($state.Snapshots|ForEach-Object {$_.BandWindows}|Where-Object {$_.Visible}).Count
-    $state.VisibleBands=@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
-    $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
-    $state.Observation=if($state.VisibleBands -gt 0){'BAND_VISIBLE'}elseif(@($state.Snapshots|ForEach-Object {$_.ConfirmedToolbars}).Count -gt 0){'BAND_FOUND_NOT_VISIBLE'}else{'BAND_VISIBILITY_UNCONFIRMED'}
-    $state.VisibleSeparateLayouts=@($state.Snapshots|ForEach-Object {$_.AlternateLayout}|Where-Object {$_.FitsHost -and $_.SeparateFromContent}).Count
-    $state.CrashEvents=@()
-    try {
-        $state.CrashEvents=@(Get-WinEvent -FilterHashtable @{LogName='Application';Id=1000,1001,1002;StartTime=$since} -ErrorAction Stop | Where-Object {$_.Message -match '(?i)explorer\.exe|ClassicExplorer(?:32|64)?\.dll'} | ForEach-Object {@{Id=$_.Id;Time=$_.TimeCreated.ToString('o');Message=$_.Message}})
-        $state.CrashQueryStatus='COMPLETE'
-    }catch{
-        if($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*'){$state.CrashQueryStatus='COMPLETE'}
-        else{$state.CrashQueryStatus='FAILED';$state.CrashQueryError=$_.Exception.Message}
-    }
-    $state.MarkerAbsent=(-not (Test-Path $trace))
-    Require $state.MarkerAbsent 'Diagnostic marker unexpectedly exists after tests'
-    Publish 'PROBE_COMPLETE' $true
+    Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
     $state.FailureLine=$_.InvocationInfo.ScriptLineNumber

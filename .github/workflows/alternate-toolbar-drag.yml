@@ -1,4 +1,4 @@
-name: Customized toolbar 25H2 compatibility and dropdown interaction
+name: Original toolbar restoration versus combined installer on 25H2
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/combined-toolbar-custom-interaction
+      - research/toolbar-25h2-baseline-comparison
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -23,112 +23,60 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-          - os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 120
-          - os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-          - os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
-          - os: 25H2
+          - variant: baseline
+            os: 25H2
             profile: labels
             alignment: 0
             movable: 0
-            dark: 1
-            dpi: 120
-          - os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
-          - os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-          - os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
             dark: 0
             dpi: 96
-          - os: 25H2
-            profile: dropdown
-            alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 120
-          - os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-          - os: 25H2
-            profile: dropdown
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - os: 25H2
-            profile: mixed
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
-          - os: 25H2
+          - variant: baseline
+            os: 25H2
             profile: mixed
             alignment: 0
             movable: 0
             dark: 1
-            dpi: 120
-          - os: 25H2
-            profile: mixed
-            alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
-          - os: 25H2
-            profile: mixed
+            dpi: 96
+          - variant: baseline
+            os: 25H2
+            profile: separator
             alignment: 0
-            movable: 1
+            movable: 0
             dark: 0
-            dpi: 192
-          - os: 26H2
+            dpi: 120
+          - variant: baseline
+            os: 25H2
             profile: dropdown
             alignment: 0
-            movable: 1
+            movable: 0
+            dark: 1
+            dpi: 144
+          - variant: combined
+            os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 0
             dark: 0
             dpi: 96
-          - os: 26H2
+          - variant: combined
+            os: 25H2
             profile: mixed
-            alignment: 1
-            movable: 1
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 120
+          - variant: combined
+            os: 25H2
+            profile: dropdown
+            alignment: 0
+            movable: 0
             dark: 1
             dpi: 144
     steps:
@@ -156,13 +104,23 @@ jobs:
           git diff --exit-code "$expected" HEAD -- Src/
           gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16524525897 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:3a4d397585152d33b625982576762f53ff0406a4522b8e826acfd513748102a7 false"
       - uses: actions/download-artifact@v8
+        if: matrix.variant == 'combined'
         with:
           name: combined-toolbar-position-recent-setup
           repository: YellowNest/Open-Shell-Menu
           run-id: 48786491210
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
-      - name: Run Explorer alignment and navigation regression
+      - name: Download exact upstream PR 2606 baseline
+        if: matrix.variant == 'baseline'
+        uses: actions/download-artifact@v8
+        with:
+          name: OpenShellSetup_4_4_203-pr-7f3bea2.exe
+          repository: Open-Shell/Open-Shell-Menu
+          run-id: 48409978258
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Run layout observation without assuming a specific toolbar host
         shell: bash
         env:
           EXPECTED_ALIGNMENT: ${{ matrix.alignment }}
@@ -171,6 +129,7 @@ jobs:
           EXPECTED_DPI: ${{ matrix.dpi }}
           EXPECTED_PROFILE: ${{ matrix.profile }}
           EXPECTED_OS: ${{ matrix.os }}
+          EXPECTED_VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
@@ -179,10 +138,13 @@ jobs:
           test "${#installers[@]}" -eq 1
           mv "${installers[0]}" "$ROOT/shared/setup.exe"
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
-          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "b3745170b662261f885eba1fab42a530cdea9175"
-          expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
-          test "$actual" = "$expected"
+          if [[ "$EXPECTED_VARIANT" == "combined" ]]; then
+            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "b3745170b662261f885eba1fab42a530cdea9175"
+            expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
+            test "$actual" = "$expected"
+          fi
+          printf '%s\n' "$EXPECTED_VARIANT" > "$ROOT/shared/variant.txt"
           printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
           printf '%s\n' "$EXPECTED_ALIGNMENT" > "$ROOT/shared/alignment.txt"
           printf '%s\n' "$EXPECTED_MOVABLE" > "$ROOT/shared/movable.txt"
@@ -263,126 +225,25 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
-            print(key, r.get(key))
-          print('DROPDOWN_DIAGNOSTICS',r.get('DropdownTests'))
-          for sample in r.get('Snapshots',[]):
-              print('TOOLBAR_SNAPSHOT',sample.get('Label'),sample.get('ConfirmedToolbars'),sample.get('BandWindows'),sample.get('AlternateLayout'))
-          assert r.get('Terminal') is True, 'Guest did not complete'
-          assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
           import os
-          if os.environ['EXPECTED_OS']=='25H2':
-              assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2',r['OS']
-          else:
-              assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2',r['OS']
-          assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
-          alignment=r['AlignmentTests']
-          print('ALIGNMENT_RESULTS',alignment)
-          profile=os.environ['EXPECTED_PROFILE']
-          expected_count={'separator':5,'labels':3,'dropdown':4,'mixed':6}[profile]
-          assert r['ToolbarProfile']==profile and r['ExpectedButtonCount']==expected_count,r.get('ToolbarProfile')
-          assert all(len(t['Rects'])==expected_count and t['ButtonCount']==expected_count for t in alignment),alignment
-          assert all(all(a['Right']<=b['Left'] for a,b in zip(t['Rects'],t['Rects'][1:])) for t in alignment),alignment
-          print('CUSTOM_TOOLBAR_LAYOUT_PASS',profile,expected_count)
-          if profile in ('dropdown','mixed'):
-              menus=r['DropdownTests']
-              assert len(menus)==1 and all(t['Passed'] and t['MouseHit']==t['Toolbar'] and t['OwnerRoot']==t['ExplorerRoot'] and t['MenuOpened'] and t['MenuDismissed'] and t['Before']==t['After'] for t in menus),menus
-              print('NATIVE_DROPDOWN_OPEN_DISMISS_PASS',menus)
-          else:
-              assert not r.get('DropdownTests'),r.get('DropdownTests')
-          narrow_expected=r['Movable'] and int(os.environ['EXPECTED_DPI'])==96
-          assert len(alignment)==(10 if r['Movable'] else 6)+(2 if narrow_expected else 0) and all(t['Passed'] for t in alignment),alignment
-          if narrow_expected:
-              narrow=r['NarrowToolbar']
-              assert narrow['Passed'] and narrow['Before']==narrow['After'],narrow
-              checks=narrow['Checks']
-              assert [c['Label'] for c in checks]==['NARROW','RESTORED'] and all(c['Passed'] for c in checks),narrow
-              assert checks[0]['Width']<checks[1]['Width'] and checks[0]['Toolbar']==checks[1]['Toolbar'],narrow
-              print('NARROW_TOOLBAR_PASS',narrow)
-          else:
-              assert not r.get('NarrowToolbar'),r.get('NarrowToolbar')
-          assert r['Movable']==bool(int(os.environ['EXPECTED_MOVABLE']))
-          drag=r['DragTests']
-          print('DRAG_RESULTS',drag)
-          assert len(drag)==(3 if r['Movable'] else 0),drag
-          if r['Movable']:
-              assert [d['Target'] for d in drag]==[0,1000,400] and all(d['Passed'] and d['InputMode']=='MOUSE' for d in drag),drag
-              assert r['DragCancellation']['Passed'] and r['DragCancellation']['SavedBefore']==r['DragCancellation']['SavedAfter'],r['DragCancellation']
-              print('NATIVE_TOOLBAR_MOUSE_DRAG_PASS')
-              print('DRAG_CANCEL_PASS',r['DragCancellation'])
-          else:
-              assert not r.get('DragCancellation'),r.get('DragCancellation')
-          divider=r['DividerTests']
-          assert len(divider)==6 and all(t['Passed'] and t['DPI']==int(os.environ['EXPECTED_DPI']) and t['Dark']==bool(int(os.environ['EXPECTED_DARK'])) for t in divider),divider
-          if r['Movable']:
-              restart=r['RestartPosition']
-              assert restart['Passed'] and restart['Before']==restart['After']==restart['Expected'] and restart['OldShellPID']!=restart['NewShellPID'],restart
-              print('EXPLORER_RESTART_POSITION_PASS',restart)
-          else:
-              assert not r.get('RestartPosition'),r.get('RestartPosition')
-          assert r['SessionDPI']==int(os.environ['EXPECTED_DPI']),r.get('SessionDPI')
-          print('TOOLBAR_DIVIDER_PIXEL_PASS',divider)
-          assert all(t['RightAlign']==r['RightAlign'] for t in alignment),alignment
-          print('ALTERNATE_TOOLBAR_ALIGNMENT_PASS')
+          print('STAGE',r.get('Stage'),'OS',r.get('OS'),'FAILURE',r.get('Failure'))
+          print('OBSERVATION_VARIANT',r.get('Variant'))
+          for sample in r.get('Snapshots',[]):
+              print('WINDOW_TREE',sample['Label'],sample['ExplorerPid'],sample['ClassicExplorerModules'],sample['ModuleError'])
+              print('BAND_WINDOWS',sample['BandWindows'])
+              print('TOOLBARS',sample['ConfirmedToolbars'])
+              print('ALTERNATE_LAYOUT',sample['AlternateLayout'])
+              print('HOSTS',[c for c in sample['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow','toolbarwindow','TravelBand'))])
+          assert r.get('Terminal') is True and r.get('Stage')=='LAYOUT_OBSERVATION_COMPLETE',r.get('Failure')
+          assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2',r['OS']
+          assert r['Variant']==os.environ['EXPECTED_VARIANT'],r['Variant']
+          assert r['SessionDPI']==int(os.environ['EXPECTED_DPI'])
+          assert r['RegisteredBand'] and r['RegisteredBHO']
+          assert len(r['Snapshots'])==4 and len(r['Calls'])==2
           from pathlib import Path
           assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
-          assert r.get('MarkerAbsent') is True
-          assert r.get('VisibleSeparateLayouts')==4
-          assert r.get('CrashQueryStatus')=='COMPLETE' and not r.get('CrashEvents'), r.get('CrashEvents')
-          for s in r['Snapshots']:
-            print('WINDOW',s['Label'],s['ExplorerPid'],s.get('ClassicExplorerModules'))
-            print('CONFIRMED_TOOLBARS',s.get('ConfirmedToolbars'))
-            print('ALTERNATE_LAYOUT',s.get('AlternateLayout'))
-            print('HOST_CANDIDATES',[c for c in s['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow'))])
-          assert len(r.get('Snapshots',[]))==4
-          assert len(r.get('Calls',[]))==2
-          for folder in ('C:\\Windows','C:\\Users'):
-            samples=[s for s in r['Snapshots'] if s['Label']==folder+': after explicit ShowBrowserBar']
-            assert len(samples)==1, 'Missing snapshot: '+folder
-            assert any(x['FitsHost'] and x['SeparateFromContent'] for x in samples[0].get('AlternateLayout',[])), 'No visible separate toolbar: '+folder
-          print('LAYOUT_PROBE_PASS (not full functional or target-build validation)')
-          tests=r.get('NavigationTests',[])
-          assert len(tests)==2, 'Missing navigation test results'
-          activation=r.get('ActivationTests',[])
-          assert len(activation)>=4 and all(a['Passed'] and a['After']==a['Target'] for a in activation), activation
-          for t in tests:
-            assert t['Passed'] and t.get('Before')==t['Folder'] and t.get('After')=='C:\\', t
-          print('UP_BUTTON_NAVIGATION_PASS (26H2 regression; other commands unverified)')
-          resize=r.get('ResizeTests',[])
-          assert len(resize)==2, 'Missing resize results'
-          for fixture in resize:
-              assert fixture['InitialMaximized'] is False,fixture
-              checks=fixture['Checks']
-              assert [c['ActualMaximized'] for c in checks]==[True,False],fixture
-              assert all(c['WindowStateCorrect'] for c in checks),fixture
-              if not checks[0]['WidthIncreased']:
-                  assert fixture['WidthSaturated'] and abs(fixture['OriginalHostWidth']-fixture['ScreenWidth'])<=3,fixture
-              print('ACTUAL_WINDOW_STATE_PASS',fixture)
-          for t in resize:
-            assert len(t.get('Checks',[]))==2 and t['Passed'], t
-          print('RESIZE_RESTORE_PASS (26H2 regression)')
-          tabs=r.get('TabTests',[])
-          assert len(tabs)==1, 'Missing tab lifecycle result'
-          t=tabs[0]
-          assert t.get('Passed'), t
-          checks=t.get('Checks',[])
-          assert [c['Label'] for c in checks]==['FIRST','SECOND','SWITCH_FIRST','FIRST_UP','SWITCH_SECOND','SECOND_UP','CLOSE_SECOND'], t
-          assert all(c['Passed'] and c['Actual']==c['Expected'] and c['ActiveHosts']==c['ScreenToolbars']==1 and c['HostLayoutValid'] and c['VisibleToolbars']==c['VisibleWrappers']==c['VisibleHosts'] for c in checks), t
-          assert all(c['VisibleHosts']==n for c,n in zip(checks,[1,2,2,2,2,2,1])), t
-          assert all(sum(e['ToolbarOwnHits'] for e in c['HostEvidence'])==5 for c in checks), t
-          clicks=t.get('Clicks',[])
-          assert len(clicks)==2 and all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in clicks), t
-          closed=t.get('ClosedHandles',[])
-          assert len(closed)==7 and all(c['Destroyed'] for c in closed), t
-          print('TAB_LIFECYCLE_PASS (26H2 regression)')
-          history=r.get('HistoryTests',[])
-          assert len(history)==1 and history[0]['Passed'], history
-          h=history[0]
-          assert [c['Label'] for c in h['Checks']]==['HISTORY_START','BACK','FORWARD'], h
-          assert all(c['Passed'] and c['Actual']==c['Expected'] for c in h['Checks']), h
-          assert [c['Command'] for c in h['Clicks']]==[2,3], h
-          assert all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in h['Clicks']), h
-          print('BACK_FORWARD_MOUSE_PASS (25H2; remaining commands and 26H2 regression)')
+          print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
+          print('NOTE: successful job means observation collected, not that toolbar functionality passed')
           PY
       - name: Collect evidence
         if: always()
@@ -403,7 +264,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: custom-interaction-${{ matrix.os }}-${{ matrix.profile }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
+          name: baseline-comparison-${{ matrix.variant }}-${{ matrix.profile }}-${{ matrix.dpi }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
