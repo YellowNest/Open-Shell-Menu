@@ -771,11 +771,12 @@ public static class BandProbe {
         return info;
     }
     public static bool HighContrastEnabled() { return (ReadContrast().Flags&1)!=0; }
-    public static bool EnableHighContrast() {
+    public static bool SetHighContrast(bool enabled) {
         HighContrastInfo info=ReadContrast();
-        info.Flags|=1;
+        if(enabled) info.Flags|=1; else info.Flags&=~1u;
         return SystemParametersInfo(0x43,info.Size,ref info,3);
     }
+    public static bool EnableHighContrast() { return SetHighContrast(true); }
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc,int x,int y);
@@ -831,7 +832,7 @@ public static class BandProbe {
     $state.OS=@{ProductName=$reg.ProductName;DisplayVersion=$reg.DisplayVersion;Build=[int]$reg.CurrentBuildNumber;UBR=$reg.UBR;Edition=$reg.EditionID;Architecture=$env:PROCESSOR_ARCHITECTURE}
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
     Publish 'OS_IDENTIFIED'
-    Require ($state.OS.Build -eq 26200 -and $state.OS.UBR -in @(6584,8037) -and $state.OS.DisplayVersion -eq '25H2') 'Unexpected Windows 25H2 servicing revision'
+
     Require ($state.OS.Build -ge 22000 -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64') 'Expected Windows 11 x64'
     for($i=0;$i -lt 90;$i++){
         $taskbar=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
@@ -864,6 +865,12 @@ public static class BandProbe {
         if(-not $source){Start-Sleep -Seconds 2}
     }
     Require ([bool]$source) 'Installer unavailable'
+    $expectedOS=(Get-Content ($source+'os.txt') -TotalCount 1).Trim()
+    if($expectedOS -eq '25H2'){
+        Require ($state.OS.Build -eq 26200 -and $state.OS.UBR -in @(6584,8037) -and $state.OS.DisplayVersion -eq '25H2') 'Unexpected Windows 25H2 servicing revision'
+    }else{
+        Require ($expectedOS -eq '26H2' -and $state.OS.Build -eq 26300 -and $state.OS.UBR -eq 9457 -and $state.OS.DisplayVersion -eq '26H2') 'Unexpected Windows 26H2 servicing revision'
+    }
     $state.ExpectedDPI=[int](Get-Content ($source+'dpi.txt') -TotalCount 1).Trim()
     Require ($state.ExpectedDPI -in @(96,120,144,192)) 'Unsupported DPI fixture'
     $state.SessionDPI=[BandProbe]::GetDpiForSystem()
@@ -930,6 +937,51 @@ public static class BandProbe {
     New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$state.Movable) -Force|Out-Null
     Remove-ItemProperty -Path 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
     New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value ([int]$state.RightAlign) -Force|Out-Null
+    $state.ContrastTransitions=@()
+    $initialSnapshots=$state.Snapshots
+    $since=Get-Date
+    try {
+        foreach($contrastEnabled in @($false,$true,$false)){
+            if([BandProbe]::HighContrastEnabled() -ne $contrastEnabled){
+                Require ([BandProbe]::SetHighContrast($contrastEnabled)) 'Cannot change Windows contrast state'
+            }
+            for($i=0;$i -lt 30 -and [BandProbe]::HighContrastEnabled() -ne $contrastEnabled;$i++){Start-Sleep -Seconds 1}
+            Require ([BandProbe]::HighContrastEnabled() -eq $contrastEnabled) 'Contrast transition did not take effect'
+            Start-Sleep -Seconds 5
+            if(-not $contrastEnabled){
+                New-ItemProperty -Path $personalize -Name AppsUseLightTheme -PropertyType DWord -Value ([int](-not $state.Dark)) -Force|Out-Null
+                New-ItemProperty -Path $personalize -Name SystemUsesLightTheme -PropertyType DWord -Value ([int](-not $state.Dark)) -Force|Out-Null
+            }
+            $session=(Get-Process -Id $PID).SessionId
+            $old=@(Get-Process explorer -ErrorAction SilentlyContinue|Where-Object {$_.SessionId -eq $session})
+            $old | Stop-Process -Force
+            foreach($process in $old){Require ($process.WaitForExit(10000)) 'Previous Explorer process survived contrast change'}
+            Start-Process explorer.exe
+            $shellPid=[uint32]0
+            for($i=0;$i -lt 40;$i++){
+                $tray=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
+                if($tray -ne [IntPtr]::Zero){
+                    [void][BandProbe]::GetWindowThreadProcessId($tray,[ref]$shellPid)
+                    if($shellPid -ne 0 -and $old.Id -notcontains $shellPid){break}
+                }
+                Start-Sleep -Seconds 2
+            }
+            Require ($shellPid -ne 0 -and $old.Id -notcontains $shellPid) 'New Explorer shell was not verified after contrast change'
+            $contrastShell=New-Object -ComObject Shell.Application
+            $contrastWindow=WaitFolder $contrastShell 'C:\Windows'
+            Start-Sleep -Seconds 12
+            try{[void]$contrastWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)}catch{}
+            Start-Sleep -Seconds 12
+            Snapshot $contrastWindow ('CONTRAST '+$contrastEnabled)
+            $sample=$state.Snapshots[-1]
+            $layouts=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+            $state.ContrastTransitions+=@{HighContrast=$contrastEnabled;DPI=[BandProbe]::GetDpiForSystem();ShellPID=$shellPid;AlternateCount=$layouts.Count;Passed=($layouts.Count -eq 1);Snapshot=$sample}
+            Publish 'CONTRAST_TRANSITION_RECORDED'
+        }
+    }finally{
+        $state.Snapshots=$initialSnapshots
+    }
+    Require (@($state.ContrastTransitions|Where-Object {-not $_.Passed}).Count -eq 0) 'One or more same-guest contrast states did not expose a separate toolbar'
     $state.HighContrast=([int](Get-Content ($source+'contrast.txt') -TotalCount 1).Trim() -eq 1)
     if($state.HighContrast){
         Require ([BandProbe]::EnableHighContrast()) 'Cannot enable Windows high contrast'
