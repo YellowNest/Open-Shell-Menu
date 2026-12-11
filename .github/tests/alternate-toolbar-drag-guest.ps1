@@ -897,7 +897,15 @@ public static class BandProbe {
     New-ItemProperty -Path $personalize -Name AppsUseLightTheme -PropertyType DWord -Value ([int](-not $state.Dark)) -Force|Out-Null
     New-ItemProperty -Path $personalize -Name SystemUsesLightTheme -PropertyType DWord -Value ([int](-not $state.Dark)) -Force|Out-Null
     New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$state.Movable) -Force|Out-Null
-    Remove-ItemProperty -Path 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
+    $positionRoot='HKCU:\Software\OpenShell\ClassicExplorer'
+    Remove-ItemProperty -Path $positionRoot -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
+    $state.SavedFixture=(Get-Content ($source+'saved.txt') -TotalCount 1).Trim()
+    switch($state.SavedFixture){
+        'absent' {}
+        'out-of-range' {New-ItemProperty -Path $positionRoot -Name AlternateToolbarPosition -PropertyType DWord -Value 1001 -Force|Out-Null}
+        'wrong-type' {New-ItemProperty -Path $positionRoot -Name AlternateToolbarPosition -PropertyType String -Value 'invalid-position' -Force|Out-Null}
+        default {throw 'Unknown saved position fixture'}
+    }
     New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value ([int]$state.RightAlign) -Force|Out-Null
     $since=Get-Date
     Publish 'RESTARTING_EXPLORER'

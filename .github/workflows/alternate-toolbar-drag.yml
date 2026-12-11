@@ -1,4 +1,4 @@
-name: Extended DPI and alignment coverage using verified installer
+name: Complementary theme and invalid saved position regression
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-dpi-extended
+      - research/alternate-toolbar-matrix-completion
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -24,37 +24,50 @@ jobs:
       matrix:
         include:
           - alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 192
-          - alignment: 1
             movable: 0
             dark: 1
-            dpi: 120
+            dpi: 96
+            saved: absent
+          - alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 96
+            saved: absent
+          - alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 96
+            saved: out-of-range
+          - alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+            saved: wrong-type
           - alignment: 0
             movable: 0
-            dark: 0
-            dpi: 144
-          - alignment: 1
-            movable: 0
             dark: 1
-            dpi: 192
-          - alignment: 0
+            dpi: 120
+            saved: absent
+          - alignment: 1
             movable: 0
             dark: 0
             dpi: 120
+            saved: absent
+          - alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 120
+            saved: wrong-type
           - alignment: 1
-            movable: 0
+            movable: 1
             dark: 1
             dpi: 144
+            saved: out-of-range
+          - alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 144
+            saved: absent
     steps:
       - uses: actions/checkout@v4
         with:
@@ -93,6 +106,7 @@ jobs:
           EXPECTED_MOVABLE: ${{ matrix.movable }}
           EXPECTED_DARK: ${{ matrix.dark }}
           EXPECTED_DPI: ${{ matrix.dpi }}
+          EXPECTED_SAVED: ${{ matrix.saved }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
@@ -110,6 +124,7 @@ jobs:
           printf '%s\n' "$EXPECTED_MOVABLE" > "$ROOT/shared/movable.txt"
           printf '%s\n' "$EXPECTED_DARK" > "$ROOT/shared/dark.txt"
           printf '%s\n' "$EXPECTED_DPI" > "$ROOT/shared/dpi.txt"
+          printf '%s\n' "$EXPECTED_SAVED" > "$ROOT/shared/saved.txt"
           df -h "$ROOT"
           free -h
           download_verified() {
@@ -198,6 +213,8 @@ jobs:
           else:
               assert not r.get('NarrowToolbar'),r.get('NarrowToolbar')
           assert r['Movable']==bool(int(os.environ['EXPECTED_MOVABLE']))
+          assert r['SavedFixture']==os.environ['EXPECTED_SAVED'],r.get('SavedFixture')
+          print('SAVED_FIXTURE',r['SavedFixture'])
           drag=r['DragTests']
           print('DRAG_RESULTS',drag)
           assert len(drag)==(3 if r['Movable'] else 0),drag
@@ -291,7 +308,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: alternate-toolbar-drag-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
+          name: alternate-toolbar-matrix-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-${{ matrix.saved }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
