@@ -348,27 +348,51 @@ function TestResize($window,[string]$folder) {
 }
 # Read the active address from the actual focused UI, not a possibly inactive
 # Shell.Windows COM object that shares the same CabinetWClass HWND.
-function ReadActiveTabPath($keys,[IntPtr]$top) {
-    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before address read'
-    $keys.SendKeys('^l')
-    try {
-        for($i=0;$i -lt 10;$i++){
+function FocusExplorerAddress($keys,[IntPtr]$top,[string]$operation) {
+    $observations=@()
+    $rootPID=[uint32]0
+    [void][BandProbe]::GetWindowThreadProcessId($top,[ref]$rootPID)
+    Require ($rootPID -ne 0) 'Cannot identify Explorer address owner'
+    foreach($shortcut in @('^l','%d','^l')){
+        Require ([BandProbe]::GetForegroundWindow() -eq $top) ('Explorer lost foreground before '+$operation)
+        $keys.SendKeys($shortcut)
+        for($i=0;$i -lt 15;$i++){
             Start-Sleep -Milliseconds 200
-            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground during address read'
-            $element=[System.Windows.Automation.AutomationElement]::FocusedElement
-            if($null -eq $element -or $element.Current.ControlType -ne [System.Windows.Automation.ControlType]::Edit){continue}
-            $pattern=$null
-            if($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){
-                return [string]$pattern.Current.Value
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) ('Explorer lost foreground during '+$operation)
+            try{
+                $element=[System.Windows.Automation.AutomationElement]::FocusedElement
+                if($null -eq $element){continue}
+                $current=$element.Current
+                $observations+=@{Shortcut=$shortcut;Type=$current.ControlType.ProgrammaticName;Class=$current.ClassName;PID=$current.ProcessId;Handle=$current.NativeWindowHandle;Name=$current.Name}
+                if($current.ProcessId -ne $rootPID -or $current.ControlType -ne [System.Windows.Automation.ControlType]::Edit){continue}
+                $pattern=$null
+                if($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$pattern)){
+                    $state.AddressFocusLast=@{Operation=$operation;Shortcut=$shortcut;Attempts=$observations;Passed=$true}
+                    return $pattern
+                }
+            }catch [System.Windows.Automation.ElementNotAvailableException] {
+                $observations+=@{Shortcut=$shortcut;Error='UI Automation element replaced'}
             }
         }
-        throw 'Active Explorer address edit did not expose a UI Automation value'
-    }finally{$keys.SendKeys('{ESC}')}
+        $keys.SendKeys('{ESC}')
+    }
+    $state.AddressFocusLast=@{Operation=$operation;Attempts=$observations;Passed=$false}
+    Publish 'ADDRESS_FOCUS_FAILED'
+    throw ('Active Explorer address edit did not expose a UI Automation value: '+$operation)
+}
+function ReadActiveTabPath($keys,[IntPtr]$top) {
+    try {
+        $pattern=FocusExplorerAddress $keys $top 'READ'
+        return [string]$pattern.Current.Value
+    }finally{
+        if([BandProbe]::GetForegroundWindow() -eq $top){$keys.SendKeys('{ESC}')}
+    }
 }
 function SetActiveTabPath($keys,[IntPtr]$top,[string]$path) {
-    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before address navigation'
-    $keys.SendKeys('^l')
-    Start-Sleep -Milliseconds 300
+    # Never type a path into Explorer unless its own address edit has focus.
+    $pattern=FocusExplorerAddress $keys $top 'NAVIGATE'
+    Require (-not $pattern.Current.IsReadOnly) 'Explorer address edit is read-only'
+    Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before address input'
     $keys.SendKeys('^a')
     $keys.SendKeys($path)
     $keys.SendKeys('{ENTER}')
