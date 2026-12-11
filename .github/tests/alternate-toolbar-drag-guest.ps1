@@ -146,8 +146,10 @@ function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
     Require ($bounds.Bottom-1 -eq $layout.Toolbar.Bottom) 'Unexpected divider row'
     $theme=Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction SilentlyContinue
     $dark=($null -ne $theme -and $theme.AppsUseLightTheme -eq 0)
-    Require ($dark -eq $state.Dark) 'Unexpected configured Windows theme'
-    $expected=if($dark){0x003A3A3A}else{[BandProbe]::GetSysColor(22)}
+    $contrast=[BandProbe]::HighContrastEnabled()
+    Require ($contrast -eq $state.HighContrast) 'High contrast state changed during test'
+    if(-not $contrast){Require ($dark -eq $state.Dark) 'Unexpected configured Windows theme'}
+    $expected=if($contrast){[BandProbe]::GetSysColor(8)}elseif($dark){0x003A3A3A}else{[BandProbe]::GetSysColor(22)}
     $pixels=@()
     foreach($fraction in @(0.25,0.5,0.75)){
         $x=$bounds.Left+[int][Math]::Floor(($bounds.Right-$bounds.Left)*$fraction)
@@ -156,7 +158,7 @@ function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
     $passed=(@($pixels|Where-Object {$_ -ne $expected}).Count -eq 0)
     $dpi=[BandProbe]::GetDpiForWindow($toolbar)
     Require ($dpi -eq $state.ExpectedDPI) ('Unexpected toolbar DPI: '+$dpi)
-    $state.DividerTests+=@{Label=$label;Dark=$dark;DPI=$dpi;Expected=$expected;Pixels=$pixels;Passed=$passed}
+    $state.DividerTests+=@{Label=$label;Dark=$dark;HighContrast=$contrast;DPI=$dpi;Expected=$expected;Pixels=$pixels;Passed=$passed}
     Publish 'DIVIDER_RECORDED'
     Require $passed ('Unexpected divider pixels: '+$label)
 }
@@ -760,6 +762,20 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
     [DllImport("user32.dll")] public static extern uint GetSysColor(int index);
+    [StructLayout(LayoutKind.Sequential)] struct HighContrastInfo { public uint Size,Flags; public IntPtr Scheme; }
+    [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool SystemParametersInfo(uint action,uint param,ref HighContrastInfo info,uint flags);
+    static HighContrastInfo ReadContrast() {
+        HighContrastInfo info=new HighContrastInfo { Size=(uint)Marshal.SizeOf(typeof(HighContrastInfo)) };
+        if(!SystemParametersInfo(0x42,info.Size,ref info,0))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        return info;
+    }
+    public static bool HighContrastEnabled() { return (ReadContrast().Flags&1)!=0; }
+    public static bool EnableHighContrast() {
+        HighContrastInfo info=ReadContrast();
+        info.Flags|=1;
+        return SystemParametersInfo(0x43,info.Size,ref info,3);
+    }
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd,IntPtr dc);
     [DllImport("gdi32.dll")] static extern uint GetPixel(IntPtr dc,int x,int y);
@@ -913,6 +929,14 @@ public static class BandProbe {
     New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$state.Movable) -Force|Out-Null
     Remove-ItemProperty -Path 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
     New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value ([int]$state.RightAlign) -Force|Out-Null
+    $state.HighContrast=([int](Get-Content ($source+'contrast.txt') -TotalCount 1).Trim() -eq 1)
+    if($state.HighContrast){
+        Require ([BandProbe]::EnableHighContrast()) 'Cannot enable Windows high contrast'
+        for($i=0;$i -lt 30 -and -not [BandProbe]::HighContrastEnabled();$i++){Start-Sleep -Seconds 1}
+        Start-Sleep -Seconds 5
+    }
+    Require ([BandProbe]::HighContrastEnabled() -eq $state.HighContrast) 'Requested high contrast state not active'
+    Publish 'HIGH_CONTRAST_VERIFIED'
     $since=Get-Date
     Publish 'RESTARTING_EXPLORER'
     $sessionId=(Get-Process -Id $PID).SessionId
