@@ -69,15 +69,27 @@ jobs:
           - alignment: 0
             movable: 0
             dark: 0
+            dpi: 96
           - alignment: 1
             movable: 0
             dark: 1
+            dpi: 96
           - alignment: 0
             movable: 1
             dark: 1
+            dpi: 96
           - alignment: 1
             movable: 1
             dark: 0
+            dpi: 96
+          - alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 120
+          - alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -103,6 +115,7 @@ jobs:
           EXPECTED_ALIGNMENT: ${{ matrix.alignment }}
           EXPECTED_MOVABLE: ${{ matrix.movable }}
           EXPECTED_DARK: ${{ matrix.dark }}
+          EXPECTED_DPI: ${{ matrix.dpi }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
@@ -119,6 +132,7 @@ jobs:
           printf '%s\n' "$EXPECTED_ALIGNMENT" > "$ROOT/shared/alignment.txt"
           printf '%s\n' "$EXPECTED_MOVABLE" > "$ROOT/shared/movable.txt"
           printf '%s\n' "$EXPECTED_DARK" > "$ROOT/shared/dark.txt"
+          printf '%s\n' "$EXPECTED_DPI" > "$ROOT/shared/dpi.txt"
           df -h "$ROOT"
           free -h
           download_verified() {
@@ -208,13 +222,14 @@ jobs:
           else:
               assert not r.get('DragCancellation'),r.get('DragCancellation')
           divider=r['DividerTests']
-          assert len(divider)==6 and all(t['Passed'] and t['DPI']>0 and t['Dark']==bool(int(os.environ['EXPECTED_DARK'])) for t in divider),divider
+          assert len(divider)==6 and all(t['Passed'] and t['DPI']==int(os.environ['EXPECTED_DPI']) and t['Dark']==bool(int(os.environ['EXPECTED_DARK'])) for t in divider),divider
           if r['Movable']:
               restart=r['RestartPosition']
               assert restart['Passed'] and restart['Before']==restart['After']==restart['Expected'] and restart['OldShellPID']!=restart['NewShellPID'],restart
               print('EXPLORER_RESTART_POSITION_PASS',restart)
           else:
               assert not r.get('RestartPosition'),r.get('RestartPosition')
+          assert r['SessionDPI']==int(os.environ['EXPECTED_DPI']),r.get('SessionDPI')
           print('TOOLBAR_DIVIDER_PIXEL_PASS',divider)
           assert all(t['RightAlign']==r['RightAlign'] for t in alignment),alignment
           print('ALTERNATE_TOOLBAR_ALIGNMENT_PASS')
@@ -289,7 +304,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: alternate-toolbar-drag-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-evidence
+          name: alternate-toolbar-drag-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

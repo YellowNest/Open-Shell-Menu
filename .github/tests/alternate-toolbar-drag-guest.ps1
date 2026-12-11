@@ -155,7 +155,7 @@ function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
     }
     $passed=(@($pixels|Where-Object {$_ -ne $expected}).Count -eq 0)
     $dpi=[BandProbe]::GetDpiForWindow($toolbar)
-    Require ($dpi -gt 0) 'Cannot determine actual toolbar DPI'
+    Require ($dpi -eq $state.ExpectedDPI) ('Unexpected toolbar DPI: '+$dpi)
     $state.DividerTests+=@{Label=$label;Dark=$dark;DPI=$dpi;Expected=$expected;Pixels=$pixels;Passed=$passed}
     Publish 'DIVIDER_RECORDED'
     Require $passed ('Unexpected divider pixels: '+$label)
@@ -655,6 +655,7 @@ public static class BandProbe {
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
     public static IntPtr Hit(int x,int y) {return WindowFromPoint(new Point {X=x,Y=y});}
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool IsProcessDPIAware();
     [DllImport("user32.dll",SetLastError=true)] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -789,6 +790,26 @@ public static class BandProbe {
         if(-not $source){Start-Sleep -Seconds 2}
     }
     Require ([bool]$source) 'Installer unavailable'
+    $state.ExpectedDPI=[int](Get-Content ($source+'dpi.txt') -TotalCount 1).Trim()
+    Require ($state.ExpectedDPI -in @(96,120,144,192)) 'Unsupported DPI fixture'
+    $state.SessionDPI=[BandProbe]::GetDpiForSystem()
+    $dpiMarker='C:\OEM\issue2365-dpi-restart.txt'
+    if($state.SessionDPI -ne $state.ExpectedDPI){
+        Require (-not (Test-Path $dpiMarker)) ('DPI fixture did not take effect after restart: '+$state.SessionDPI)
+        $desktop='HKCU:\Control Panel\Desktop'
+        New-ItemProperty -Path $desktop -Name Win8DpiScaling -PropertyType DWord -Value 1 -Force|Out-Null
+        New-ItemProperty -Path $desktop -Name LogPixels -PropertyType DWord -Value $state.ExpectedDPI -Force|Out-Null
+        # Apply the requested scale in a fresh interactive logon, before installing
+        # the candidate or collecting any measurements. A marker prevents loops.
+        $state.ExpectedDPI | Set-Content $dpiMarker -Encoding ASCII
+        $runOnce='HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
+        New-Item -Path $runOnce -Force|Out-Null
+        New-ItemProperty -Path $runOnce -Name OpenShellDpiRegression -PropertyType String -Value 'powershell.exe -NoProfile -STA -WindowStyle Minimized -ExecutionPolicy Bypass -File C:\OEM\issue2365-guest.ps1' -Force|Out-Null
+        Publish 'RESTARTING_FOR_DPI'
+        Restart-Computer -Force
+        exit
+    }
+    Publish 'SESSION_DPI_VERIFIED'
     Copy-Item ($source+'setup.exe') C:\OEM\setup.exe -Force
     $state.InstallerSHA256=(Get-FileHash C:\OEM\setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
     Require ($state.InstallerSHA256 -eq (Get-Content ($source+'installer.sha256') -TotalCount 1).Trim()) 'Installer SHA256 mismatch'
