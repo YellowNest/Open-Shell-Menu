@@ -85,18 +85,24 @@ function ActivateTestExplorer([IntPtr]$top) {
         $cls=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($top,$cls,256)
         Require ($cls.ToString() -eq 'CabinetWClass' -and [BandProbe]::GetAncestor($top,2) -eq $top) 'Invalid Explorer activation target'
-        if([BandProbe]::GetForegroundWindow() -ne $top){
-            # ALT input releases the foreground lock in the isolated interactive guest.
-            # No toolbar command is dispatched by this activation step.
-            [BandProbe]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
-            [BandProbe]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
+        $record.Attempts=@()
+        # Allow a bounded settling period for the isolated guest's foreground transition.
+        # Actual foreground ownership remains mandatory before mouse input.
+        for($attempt=0;$attempt -lt 3 -and [BandProbe]::GetForegroundWindow() -ne $top;$attempt++){
             $record.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
             Start-Sleep -Milliseconds 500
-        }
-        if([BandProbe]::GetForegroundWindow() -ne $top){
-            $record.Method='THREAD_INPUT_HANDOFF'
-            $record.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
-            Start-Sleep -Milliseconds 500
+            if([BandProbe]::GetForegroundWindow() -ne $top){
+                $record.Method='THREAD_INPUT_HANDOFF'
+                $record.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
+                Start-Sleep -Milliseconds 750
+            }
+            $fg=[BandProbe]::GetForegroundWindow()
+            $fgClass=[Text.StringBuilder]::new(256)
+            [void][BandProbe]::GetClassName($fg,$fgClass,256)
+            $fgPid=[uint32]0
+            [void][BandProbe]::GetWindowThreadProcessId($fg,[ref]$fgPid)
+            $record.Attempts+=@{Attempt=$attempt+1;Foreground=$fg.ToInt64();Class=$fgClass.ToString();PID=$fgPid}
+            if($fg -ne $top){Start-Sleep -Seconds 2}
         }
         $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
         Require $record.Passed 'Selected Explorer window did not acquire foreground ownership'
