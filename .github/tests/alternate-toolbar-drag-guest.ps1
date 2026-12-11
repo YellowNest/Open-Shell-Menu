@@ -109,6 +109,14 @@ function CheckToolbarAlignment($layout,[string]$label) {
     $toolbar=[IntPtr][long]$layout.Toolbar.Handle
     $width=$layout.Toolbar.Right-$layout.Toolbar.Left
     $count=[BandProbe]::ToolbarQuery($toolbar,0x418,0)
+    if($count -ne 3){
+        $state.ButtonCountDiagnostics=@{Label=$label;Toolbar=$toolbar.ToInt64();Count=$count;Expected=3;Items=@((Get-ItemProperty 'HKCU:\Software\OpenShell\ClassicExplorer\Settings' -Name ToolbarItems).ToolbarItems);Rects=@()}
+        for($i=0;$i -lt [Math]::Min($count,64);$i++){
+            $rect=[BandProbe]::ButtonRect($toolbar,[uint32]$i)
+            $state.ButtonCountDiagnostics.Rects+=@{Left=$rect.Left;Right=$rect.Right;Top=$rect.Top;Bottom=$rect.Bottom}
+        }
+        Publish 'BUTTON_COUNT_MISMATCH'
+    }
     Require ($count -eq 3) 'Expected three test buttons for alignment'
     $rects=@()
     for($i=0;$i -lt $count;$i++){
@@ -263,7 +271,7 @@ function TestUpButton($window,[string]$folder) {
         [void][BandProbe]::GetWindowThreadProcessId($root,[ref]$rootPid)
         $record.InitialHit=@{Hwnd=$hit.ToInt64();Root=$root.ToInt64();RootClass=$rootName.ToString();RootPid=$rootPid;ExplorerRoot=$top.ToInt64();Foreground=[BandProbe]::GetForegroundWindow().ToInt64()}
         if($rootPid){$record.InitialHit.Process=(Get-Process -Id $rootPid -ErrorAction SilentlyContinue).ProcessName}
-        if($hit -ne $toolbar -and $root -ne $top -and $rootName.ToString() -eq 'FSIAWebControlHostClass'){
+        if($hit -ne $toolbar -and $root -ne $top -and ($rootName.ToString() -eq 'FSIAWebControlHostClass' -or ($rootName.ToString() -eq 'Windows.UI.Core.CoreWindow' -and $record.InitialHit.Process -eq 'SearchHost'))){
             $raised=[BandProbe]::SetWindowPos($top,[IntPtr](-1),0,0,0,0,0x0013)
             $record.TemporarilyRaised=$raised
             Start-Sleep -Milliseconds 500
@@ -506,7 +514,9 @@ function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expec
         foreach($fraction in @(0.03,0.25,0.5,0.75,0.97)){
             $x=[int]($l.Toolbar.Left+($l.Toolbar.Right-$l.Toolbar.Left)*$fraction)
             $y=[int](($l.Toolbar.Top+$l.Toolbar.Bottom)/2)
-            if([BandProbe]::Hit($x,$y).ToInt64() -eq $l.Toolbar.Handle){$hits++}
+            $hit=[BandProbe]::Hit($x,$y)
+            $ownedGrip=[BandProbe]::GetDlgItem([IntPtr][long]$l.Toolbar.Handle,0x6E01)
+            if($hit.ToInt64() -eq $l.Toolbar.Handle -or ($ownedGrip -ne [IntPtr]::Zero -and $hit -eq $ownedGrip -and [BandProbe]::GetParent($ownedGrip).ToInt64() -eq $l.Toolbar.Handle)){$hits++}
         }
         $e.ToolbarOwnHits=$hits
         if($hits -gt 0){$check.ScreenToolbars++}
@@ -948,6 +958,11 @@ public static class BandProbe {
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
         $alignmentLayout=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+        if($alignmentLayout.Count -ne 1){
+            $sample=$state.Snapshots[-1]
+            $state.ToolbarActivationDiagnostics=@{Folder=$folder;Build=$state.OS;DPI=$state.SessionDPI;Layouts=$sample.AlternateLayout;Confirmed=$sample.ConfirmedToolbars;BandWindows=$sample.BandWindows;RelevantChildren=@($sample.Children|Where-Object {$_.Class -match 'ReBar|ShellTab|DUIView|ToolbarWindow|CBandWindow'});Modules=$sample.ClassicExplorerModules}
+            Publish 'TOOLBAR_ACTIVATION_MISMATCH'
+        }
         Require ($alignmentLayout.Count -eq 1) 'Expected exactly one toolbar before alignment check'
         CheckToolbarAlignment $alignmentLayout[0] ($folder+': INITIAL')
         TestToolbarDivider $alignmentLayout[0] ([IntPtr][long]$window.HWND) ($folder+': DIVIDER')

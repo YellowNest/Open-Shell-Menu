@@ -1,4 +1,4 @@
-name: 25H2 compatibility across observed servicing revisions
+name: 25H2 toolbar activation and screen ownership diagnostics
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-25h2-build-range
+      - research/alternate-toolbar-25h2-diagnostics
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -31,10 +31,30 @@ jobs:
             movable: 1
             dark: 0
             dpi: 192
+          - alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 120
           - alignment: 1
             movable: 0
             dark: 1
             dpi: 120
+          - alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 192
+          - alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 192
+          - alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 144
+          - alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,6 +179,10 @@ jobs:
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
           for key in ('Stage','OS','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
+          print('TOOLBAR_ACTIVATION_DIAGNOSTICS',r.get('ToolbarActivationDiagnostics'))
+          print('BUTTON_COUNT_DIAGNOSTICS',r.get('ButtonCountDiagnostics'))
+          for sample in r.get('Snapshots',[]):
+              print('DIAGNOSTIC_WINDOW',sample.get('Label'),sample.get('ExplorerPid'),sample.get('ConfirmedToolbars'),sample.get('AlternateLayout'))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
           assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2', r['OS']
