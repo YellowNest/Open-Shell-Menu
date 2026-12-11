@@ -1,4 +1,4 @@
-name: Original toolbar restoration versus combined installer on 25H2
+name: Compare mixed toolbar activation across 25H2 variants
 
 permissions:
   contents: read
@@ -25,58 +25,58 @@ jobs:
         include:
           - variant: baseline
             os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 96
-          - variant: baseline
-            os: 25H2
             profile: mixed
             alignment: 0
             movable: 0
             dark: 1
-            dpi: 96
+            dpi: 144
           - variant: baseline
             os: 25H2
-            profile: separator
+            profile: mixed
             alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 120
+            movable: 1
+            dark: 1
+            dpi: 144
           - variant: baseline
             os: 25H2
-            profile: dropdown
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 144
+          - variant: baseline
+            os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 144
+          - variant: combined
+            os: 25H2
+            profile: mixed
             alignment: 0
             movable: 0
             dark: 1
             dpi: 144
           - variant: combined
             os: 25H2
-            profile: labels
+            profile: mixed
             alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 96
+            movable: 1
+            dark: 1
+            dpi: 144
           - variant: combined
             os: 25H2
             profile: mixed
             alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 96
-          - variant: combined
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
+            movable: 1
             dark: 0
-            dpi: 120
+            dpi: 144
           - variant: combined
             os: 25H2
-            profile: dropdown
+            profile: labels
             alignment: 0
-            movable: 0
+            movable: 1
             dark: 1
             dpi: 144
     steps:
@@ -264,7 +264,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: baseline-comparison-${{ matrix.variant }}-${{ matrix.profile }}-${{ matrix.dpi }}-evidence
+          name: baseline-comparison-${{ matrix.variant }}-${{ matrix.profile }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
