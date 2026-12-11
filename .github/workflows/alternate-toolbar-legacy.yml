@@ -1,4 +1,4 @@
-name: Final toolbar candidate with OldExplorer and ExplorerPatcher
+name: Actual toolbar mouse drag with OldExplorer and ExplorerPatcher
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-final-compat
+      - research/alternate-toolbar-legacy-drag
     paths:
       - '.github/workflows/alternate-toolbar-legacy.yml'
       - '.github/tests/issue2365-target-install.bat'
@@ -213,8 +213,12 @@ jobs:
           assert r['DarkTheme']==bool(int(os.environ['DARK_THEME']))
           alignment=r['AlignmentTests']
           print('LEGACY_ALIGNMENT_RESULTS',alignment)
-          assert len(alignment)==6 and all(x['Passed'] and x['EdgeGap']==0 for x in alignment),alignment
-          print('LEGACY_RIGHT_ALIGNMENT_PASS_KB5135566')
+          assert len(alignment)==13 and all(x['Passed'] and 0<=x['EdgeGap']<=3 for x in alignment),alignment
+          drag=r['DragTests']
+          assert [x['Target'] for x in drag]==[0,1000,400,1000,0,400] and all(x['Passed'] and x['InputMode']=='MOUSE' for x in drag),drag
+          for cancel in (r['StandardDragCancellation'],r['DragCancellation']):
+              assert cancel['Passed'] and cancel['SavedBefore']==cancel['SavedAfter'],cancel
+          print('LEGACY_MOUSE_DRAG_PASS_KB5135566',drag)
           PY
       - name: Collect evidence
         if: always()
@@ -237,7 +241,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: alternate-toolbar-legacy-${{ matrix.dark }}-evidence
+          name: alternate-toolbar-legacy-drag-${{ matrix.dark }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

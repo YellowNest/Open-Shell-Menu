@@ -328,24 +328,113 @@ function TestUpButton($window,[string]$folder) {
     $state.NavigationTests+=@($record)
     Publish 'NAVIGATION_TEST_RECORDED'
 }
-function CheckDivider($sample,[string]$label) {
-    Add-Type -AssemblyName System.Drawing
-    $layouts=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
-    Require ($layouts.Count -eq 1) 'Divider: expected one toolbar layout'
-    $l=$layouts[0]
-    $toolbar=[IntPtr][long]$l.Toolbar.Handle
+function CheckToolbarAlignment($layout,[string]$label) {
+    $toolbar=[IntPtr][long]$layout.Toolbar.Handle
+    $width=$layout.Toolbar.Right-$layout.Toolbar.Left
     $count=[BandProbe]::ToolbarQuery($toolbar,0x418,0)
-    Require ($count -eq 3) 'Alignment: expected three actual toolbar buttons'
+    Require ($count -eq 3) 'Expected three test buttons for alignment'
     $rects=@()
     for($i=0;$i -lt $count;$i++){
         $r=[BandProbe]::ButtonRect($toolbar,[uint32]$i)
         $rects+=@{Left=$r.Left;Right=$r.Right;Top=$r.Top;Bottom=$r.Bottom}
     }
-    $width=$l.Toolbar.Right-$l.Toolbar.Left
-    $edge=$width-$rects[-1].Right
+    $first=$rects[0]
+    $last=$rects[-1]
     $fits=(@($rects|Where-Object {$_.Right -le $width -and $_.Left -ge 0 -and $_.Right -gt $_.Left}).Count -eq $count)
-    $state.AlignmentTests+=@{Label=$label;Width=$width;EdgeGap=$edge;Rects=$rects;Passed=($fits -and $edge -eq 0)}
-    Require ($fits -and $edge -eq 0) ('Right alignment failed: '+$label)
+    $grip=[BandProbe]::GetDlgItem($toolbar,0x6E01)
+    if($state.Movable){
+        Require ($grip -ne [IntPtr]::Zero -and [BandProbe]::IsWindowVisible($grip)) 'Movable toolbar has no visible grip'
+        $g=New-Object 'BandProbe+Rect'
+        Require ([BandProbe]::GetWindowRect($grip,[ref]$g)) 'Cannot read grip rectangle'
+        $gw=$g.Right-$g.Left
+        Require ($gw -gt 0 -and $g.Right -eq ($layout.Toolbar.Left+$first.Left)) 'Grip is not immediately before buttons'
+        $free=$width-($last.Right-$first.Left)-$gw
+        $expected=$gw+[Math]::Round($free*$state.ExpectedPosition/1000)
+        $edge=[Math]::Abs($first.Left-$expected)
+    }else{
+        Require ($grip -eq [IntPtr]::Zero) 'Grip exists despite positioning being disabled'
+        $edge=if($state.RightAlign){$width-$last.Right}else{$first.Left}
+    }
+    $passed=($fits -and $edge -ge 0 -and $edge -le 3)
+    $state.AlignmentTests+=@{Label=$label;RightAlign=$state.RightAlign;ToolbarWidth=$width;EdgeGap=$edge;Rects=$rects;Passed=$passed}
+    Publish 'ALIGNMENT_RECORDED'
+    Require $passed ('Unexpected toolbar button alignment: '+$label)
+}
+function TestToolbarDrag($layout,[IntPtr]$top,[int]$position,[switch]$Cancel) {
+    $toolbar=[IntPtr][long]$layout.Toolbar.Handle
+    $grip=[BandProbe]::GetDlgItem($toolbar,0x6E01)
+    Require ($grip -ne [IntPtr]::Zero) 'Drag handle absent'
+    ActivateTestExplorer $top
+    $g=New-Object 'BandProbe+Rect'
+    Require ([BandProbe]::GetWindowRect($grip,[ref]$g)) 'Cannot read drag handle'
+    $first=[BandProbe]::ButtonRect($toolbar,0)
+    $last=[BandProbe]::ButtonRect($toolbar,2)
+    $gw=$g.Right-$g.Left
+    $free=($layout.Toolbar.Right-$layout.Toolbar.Left)-($last.Right-$first.Left)-$gw
+    Require ($free -gt 100) 'Insufficient space for drag fixture'
+    $grab=[int][Math]::Floor($gw/2)
+    $x=$g.Left+$grab
+    $y=[int][Math]::Floor(($g.Top+$g.Bottom)/2)
+    $target=$layout.Toolbar.Left+$grab+[int][Math]::Round($free*$position/1000)
+    $savedBefore=$state.ExpectedPosition
+    Require ([BandProbe]::Hit($x,$y) -eq $grip) 'Grip is occluded'
+    Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot position pointer at grip'
+    Start-Sleep -Milliseconds 150
+    [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+    try{
+        Start-Sleep -Milliseconds 150
+        for($step=1;$step -le 8;$step++){
+            $next=$x+[int][Math]::Round(($target-$x)*$step/8)
+            Require ([BandProbe]::SetCursorPos($next,$y)) 'Cannot move drag pointer'
+            Start-Sleep -Milliseconds 70
+        }
+        if($Cancel){
+            $during=New-Object 'BandProbe+Rect'
+            Require ([BandProbe]::GetWindowRect($grip,[ref]$during)) 'Cannot read grip during cancelled drag'
+            Require ([Math]::Abs($during.Left-($target-$grab)) -le 3) 'Grip did not move before cancellation'
+            Require ([Math]::Abs($during.Left-$g.Left) -gt 10) 'Cancellation fixture did not change position'
+            # Cancel the capture while the physical mouse button is still down.
+            [void][BandProbe]::ToolbarQuery($grip,0x001F,0)
+        }
+    }finally{[BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)}
+    Start-Sleep -Milliseconds 500
+    # Runtime layout state uses GetSettingsRegPath(), which is the component
+    # root; configurable settings themselves are stored in its Settings child.
+    $saved=$null
+    for($i=0;$i -lt 20;$i++){
+        $stored=Get-ItemProperty 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
+        if($null -ne $stored){$saved=$stored.AlternateToolbarPosition;break}
+        Start-Sleep -Milliseconds 100
+    }
+    $after=New-Object 'BandProbe+Rect'
+    [void][BandProbe]::GetWindowRect($grip,[ref]$after)
+    $state.DragObservation=@{Target=$position;Saved=$saved;BeforeLeft=$g.Left;AfterLeft=$after.Left;ExpectedLeft=($target-$grab);Grip=$grip.ToInt64()}
+    Publish 'DRAG_POSITION_OBSERVED'
+    if($Cancel){
+        $buttonAfter=[BandProbe]::ButtonRect($toolbar,0)
+        $state.DragCancellation=@{BeforeLeft=$g.Left;DuringLeft=$during.Left;AfterLeft=$after.Left;SavedBefore=$savedBefore;SavedAfter=$saved;ButtonBefore=$first.Left;ButtonAfter=$buttonAfter.Left;Passed=$false}
+        Publish 'DRAG_CANCEL_OBSERVED'
+        Require ($null -ne $saved -and $saved -eq $savedBefore) 'Cancelled drag changed persisted position'
+        Require ([Math]::Abs($after.Left-$g.Left) -le 3) 'Cancelled drag did not restore grip position'
+        Require ([Math]::Abs($buttonAfter.Left-$first.Left) -le 3) 'Cancelled drag did not restore toolbar buttons'
+        $state.DragCancellation.Passed=$true
+        Publish 'DRAG_CANCEL_PASS'
+        return
+    }
+    Require ($null -ne $saved) 'Mouse drag did not persist AlternateToolbarPosition at the component root'
+    Require ([Math]::Abs($after.Left-($target-$grab)) -le 3) 'Actual grip did not move to the requested screen position'
+    Require ([Math]::Abs($saved-$position) -le 4) 'Drag position was not persisted'
+    $state.ExpectedPosition=$saved
+    CheckToolbarAlignment $layout ('DRAG '+$position)
+    $state.DragTests+=@{Target=$position;Saved=$saved;Passed=$true;InputMode='MOUSE';Grip=$grip.ToInt64()}
+    Publish 'DRAG_RECORDED'
+}
+function CheckDivider($sample,[string]$label) {
+    Add-Type -AssemblyName System.Drawing
+    $layouts=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layouts.Count -eq 1) 'Divider: expected one toolbar layout'
+    $l=$layouts[0]
+    CheckToolbarAlignment $l $label
     $wrapper=@($sample.BandWindows|Where-Object {$_.Handle -eq $l.Toolbar.Parent})
     Require ($wrapper.Count -eq 1) 'Divider: wrapper missing'
     Require ($wrapper[0].Bottom-$l.Toolbar.Bottom -eq 1 -and $l.View.Top -eq $wrapper[0].Bottom) 'Divider: missing or overlapping reserved pixel row'
@@ -822,6 +911,7 @@ public static class BandProbe {
     [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd,EnumProc callback,IntPtr data);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
+    [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd,int id);
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
@@ -1147,8 +1237,13 @@ public static class BandProbe {
     New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value $testItems -Force|Out-Null
     $state.TestToolbarItems=@($testItems)
     $state.AlignmentTests=@()
+    $state.DragTests=@()
+    $state.Movable=$true
+    $state.RightAlign=$true
+    $state.ExpectedPosition=1000
+    Remove-ItemProperty -Path 'HKCU:\Software\OpenShell\ClassicExplorer' -Name AlternateToolbarPosition -ErrorAction SilentlyContinue
     New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value 1 -Force|Out-Null
-    New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value 0 -Force|Out-Null
+    New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value 1 -Force|Out-Null
     $state.DarkTheme=([int](Get-Content ($source+'dark-theme.txt') -TotalCount 1).Trim() -eq 1)
     $themeKey='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
     New-Item -Path $themeKey -Force|Out-Null
@@ -1196,6 +1291,11 @@ public static class BandProbe {
     }catch{$state.StandardExplicit=$false;$state.StandardError=$_.Exception.Message}
     Start-Sleep -Seconds 3
     Snapshot $standard 'standard: explicit'
+    $layout=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layout.Count -eq 1) 'Expected standard movable toolbar'
+    foreach($position in @(0,1000,400)){TestToolbarDrag $layout[0] ([IntPtr][long]$standard.HWND) $position}
+    TestToolbarDrag $layout[0] ([IntPtr][long]$standard.HWND) 800 -Cancel
+    $state.StandardDragCancellation=$state.DragCancellation
     TestResize $standard $folder
     TestUpButton $standard $folder
     $standardHwnd=[IntPtr][long]$standard.HWND
@@ -1242,6 +1342,11 @@ public static class BandProbe {
     }catch{$state.LegacyExplicit=$false;$state.LegacyError=$_.Exception.Message}
     Start-Sleep -Seconds 3
     Snapshot $legacy 'legacy: explicit'
+    $layout=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layout.Count -eq 1) 'Expected legacy movable toolbar'
+    CheckToolbarAlignment $layout[0] 'LEGACY INHERITED POSITION'
+    foreach($position in @(1000,0,400)){TestToolbarDrag $layout[0] ([IntPtr][long]$legacy.HWND) $position}
+    TestToolbarDrag $layout[0] ([IntPtr][long]$legacy.HWND) 800 -Cancel
     TestResize $legacy $folder
     TestUpButton $legacy $folder
     TestLegacyDetailsPane $legacy $shell
