@@ -1,4 +1,4 @@
-name: Combined installer actual toolbar positioning regression
+name: Custom toolbar buttons, separators, labels and dropdown layout
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/combined-toolbar-position-runtime
+      - research/combined-toolbar-custom-layouts
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -23,17 +23,85 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - alignment: 1
+          - profile: separator
+            alignment: 0
             movable: 1
             dark: 0
             dpi: 96
-          - alignment: 0
+          - profile: separator
+            alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 120
+          - profile: separator
+            alignment: 0
             movable: 1
             dark: 1
             dpi: 144
-          - alignment: 1
+          - profile: separator
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 192
+          - profile: labels
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+          - profile: labels
+            alignment: 0
             movable: 0
             dark: 1
+            dpi: 120
+          - profile: labels
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 144
+          - profile: labels
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 192
+          - profile: dropdown
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 96
+          - profile: dropdown
+            alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 120
+          - profile: dropdown
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 144
+          - profile: dropdown
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 192
+          - profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+          - profile: mixed
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 120
+          - profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 144
+          - profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 0
             dpi: 192
     steps:
       - uses: actions/checkout@v4
@@ -73,6 +141,7 @@ jobs:
           EXPECTED_MOVABLE: ${{ matrix.movable }}
           EXPECTED_DARK: ${{ matrix.dark }}
           EXPECTED_DPI: ${{ matrix.dpi }}
+          EXPECTED_PROFILE: ${{ matrix.profile }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
@@ -90,6 +159,7 @@ jobs:
           printf '%s\n' "$EXPECTED_MOVABLE" > "$ROOT/shared/movable.txt"
           printf '%s\n' "$EXPECTED_DARK" > "$ROOT/shared/dark.txt"
           printf '%s\n' "$EXPECTED_DPI" > "$ROOT/shared/dpi.txt"
+          printf '%s\n' "$EXPECTED_PROFILE" > "$ROOT/shared/profile.txt"
           df -h "$ROOT"
           free -h
           download_verified() {
@@ -166,6 +236,12 @@ jobs:
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
           print('ALIGNMENT_RESULTS',alignment)
+          profile=os.environ['EXPECTED_PROFILE']
+          expected_count={'separator':5,'labels':3,'dropdown':4,'mixed':6}[profile]
+          assert r['ToolbarProfile']==profile and r['ExpectedButtonCount']==expected_count,r.get('ToolbarProfile')
+          assert all(len(t['Rects'])==expected_count and t['ButtonCount']==expected_count for t in alignment),alignment
+          assert all(all(a['Right']<=b['Left'] for a,b in zip(t['Rects'],t['Rects'][1:])) for t in alignment),alignment
+          print('CUSTOM_TOOLBAR_LAYOUT_PASS',profile,expected_count)
           narrow_expected=r['Movable'] and int(os.environ['EXPECTED_DPI'])==96
           assert len(alignment)==(10 if r['Movable'] else 6)+(2 if narrow_expected else 0) and all(t['Passed'] for t in alignment),alignment
           if narrow_expected:
@@ -279,7 +355,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: alternate-toolbar-drag-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
+          name: custom-toolbar-${{ matrix.profile }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn

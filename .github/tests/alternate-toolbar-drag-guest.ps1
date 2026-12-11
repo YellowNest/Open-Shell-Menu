@@ -109,7 +109,7 @@ function CheckToolbarAlignment($layout,[string]$label) {
     $toolbar=[IntPtr][long]$layout.Toolbar.Handle
     $width=$layout.Toolbar.Right-$layout.Toolbar.Left
     $count=[BandProbe]::ToolbarQuery($toolbar,0x418,0)
-    Require ($count -eq 3) 'Expected three test buttons for alignment'
+    Require ($count -eq $state.ExpectedButtonCount) ('Unexpected customized toolbar button count: '+$count)
     $rects=@()
     for($i=0;$i -lt $count;$i++){
         $r=[BandProbe]::ButtonRect($toolbar,[uint32]$i)
@@ -133,7 +133,7 @@ function CheckToolbarAlignment($layout,[string]$label) {
         $edge=if($state.RightAlign){$width-$last.Right}else{$first.Left}
     }
     $passed=($fits -and $edge -ge 0 -and $edge -le 3)
-    $state.AlignmentTests+=@{Label=$label;RightAlign=$state.RightAlign;ToolbarWidth=$width;EdgeGap=$edge;Rects=$rects;Passed=$passed}
+    $state.AlignmentTests+=@{Label=$label;RightAlign=$state.RightAlign;ToolbarWidth=$width;EdgeGap=$edge;Rects=$rects;ButtonCount=$count;Passed=$passed}
     Publish 'ALIGNMENT_RECORDED'
     Require $passed ('Unexpected toolbar button alignment: '+$label)
 }
@@ -168,7 +168,7 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position,[switch]$Cancel) {
     $g=New-Object 'BandProbe+Rect'
     Require ([BandProbe]::GetWindowRect($grip,[ref]$g)) 'Cannot read drag handle'
     $first=[BandProbe]::ButtonRect($toolbar,0)
-    $last=[BandProbe]::ButtonRect($toolbar,2)
+    $last=[BandProbe]::ButtonRect($toolbar,[uint32]($state.ExpectedButtonCount-1))
     $gw=$g.Right-$g.Left
     $free=($layout.Toolbar.Right-$layout.Toolbar.Left)-($last.Right-$first.Left)-$gw
     Require ($free -gt 100) 'Insufficient space for drag fixture'
@@ -243,7 +243,7 @@ function TestUpButton($window,[string]$folder) {
         $record.Before=[string]$window.Document.Folder.Self.Path
         Require ($record.Before -eq $folder) 'Unexpected source folder'
         # The first of three test buttons is command 1, bound to Up.
-        Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 3) 'Expected exactly three test toolbar buttons'
+        Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq $state.ExpectedButtonCount) 'Unexpected customized toolbar button count'
         Require ([BandProbe]::ToolbarQuery($toolbar,0x409,1) -ne 0) 'Up button disabled'
         Require ([BandProbe]::ToolbarQuery($toolbar,0x419,1) -eq 0) 'Unexpected toolbar button index'
         $rect=[BandProbe]::ButtonRect($toolbar,0)
@@ -527,7 +527,7 @@ function ClickTabUp([IntPtr]$top,$check,[uint32]$command=1) {
     $toolbar=[IntPtr][long]$check.Toolbar
     Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Tab toolbar belongs to another window'
     Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before tab click'
-    Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq 3) 'Expected exactly three test toolbar buttons'
+    Require ([BandProbe]::ToolbarQuery($toolbar,0x418,0) -eq $state.ExpectedButtonCount) 'Unexpected customized toolbar button count'
     Require ([BandProbe]::ToolbarQuery($toolbar,0x409,$command) -ne 0) ('Toolbar button disabled: '+$command)
     $index=[BandProbe]::ToolbarQuery($toolbar,0x419,$command)
     Require ($index -eq ($command-1)) 'Unexpected toolbar command index'
@@ -897,6 +897,25 @@ public static class BandProbe {
     New-Item -Path $settings -Force|Out-Null
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
     $testItems=[string[]]@('Items=UpItem,BackItem,ForwardItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3','BackItem.Command=back','BackItem.Icon=,2','BackItem.IconDisabled=,3','ForwardItem.Command=forward','ForwardItem.Icon=,2','ForwardItem.IconDisabled=,3')
+    $state.ToolbarProfile=(Get-Content ($source+'profile.txt') -TotalCount 1).Trim()
+    $state.ExpectedButtonCount=3
+    $testItems=@($testItems)
+    if($state.ToolbarProfile -in @('labels','mixed')){
+        $testItems+=@('UpItem.Label=Up','BackItem.Label=Back','ForwardItem.Label=Forward')
+    }
+    if($state.ToolbarProfile -in @('separator','mixed')){
+        $testItems[0]+=',SEPARATOR,SettingsItem'
+        $testItems+=@('SettingsItem.Command=settings','SettingsItem.Icon=,1')
+        $state.ExpectedButtonCount+=2
+    }
+    if($state.ToolbarProfile -in @('dropdown','mixed')){
+        $testItems[0]+=',FolderOptionsItem'
+        $testItems+=@('FolderOptionsItem.Command=folderoptions','FolderOptionsItem.Icon=imageres.dll,166','FolderOptionsItem.Items=ShowExtensionsItem,HiddenFilesItem','ShowExtensionsItem.Command=show_extensions','ShowExtensionsItem.Label=Show extensions','ShowExtensionsItem.Icon=none','HiddenFilesItem.Command=hidden_files','HiddenFilesItem.Label=Hidden files','HiddenFilesItem.Icon=none')
+        $state.ExpectedButtonCount++
+    }
+    Require ($state.ToolbarProfile -in @('separator','labels','dropdown','mixed')) 'Unknown custom toolbar profile'
+    $testItems=[string[]]$testItems
+    New-ItemProperty -Path $settings -Name SameSizeButtons -PropertyType DWord -Value 0 -Force|Out-Null
     New-ItemProperty -Path $settings -Name ToolbarItems -PropertyType MultiString -Value $testItems -Force|Out-Null
     $state.TestToolbarItems=@($testItems)
     $state.RightAlign=([int](Get-Content ($source+'alignment.txt') -TotalCount 1).Trim() -eq 1)
