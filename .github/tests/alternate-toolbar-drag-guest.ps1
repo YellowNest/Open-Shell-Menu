@@ -815,6 +815,7 @@ public static class BandProbe {
     $state.OS=@{ProductName=$reg.ProductName;DisplayVersion=$reg.DisplayVersion;Build=[int]$reg.CurrentBuildNumber;UBR=$reg.UBR;Edition=$reg.EditionID;Architecture=$env:PROCESSOR_ARCHITECTURE}
     $state.TargetBuildReached=($state.OS.Build -gt 26300 -or ($state.OS.Build -eq 26300 -and $state.OS.UBR -ge 10075))
     Publish 'OS_IDENTIFIED'
+    Require ($state.OS.Build -eq 26300 -and $state.OS.UBR -eq 10248 -and $state.OS.DisplayVersion -eq '26H2') 'Expected serviced 26H2 build 26300.10248'
     Require ($state.OS.Build -ge 22000 -and $env:PROCESSOR_ARCHITECTURE -eq 'AMD64') 'Expected Windows 11 x64'
     for($i=0;$i -lt 90;$i++){
         $taskbar=[BandProbe]::FindWindow('Shell_TrayWnd',$null)
