@@ -1,4 +1,4 @@
-name: Complete customized toolbar interaction coverage and incomplete cases
+name: Verify foreground handoff and additional customized toolbar configurations
 
 permissions:
   contents: read
@@ -24,13 +24,49 @@ jobs:
       matrix:
         include:
           - os: 25H2
-            profile: mixed
+            profile: dropdown
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 96
+          - os: 25H2
+            profile: dropdown
             alignment: 1
-            movable: 1
+            movable: 0
             dark: 1
             dpi: 96
           - os: 25H2
+            profile: dropdown
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 120
+          - os: 25H2
+            profile: dropdown
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 144
+          - os: 25H2
+            profile: dropdown
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 192
+          - os: 25H2
             profile: mixed
+            alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 144
+          - os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 144
+          - os: 25H2
+            profile: separator
             alignment: 0
             movable: 0
             dark: 1
@@ -39,26 +75,8 @@ jobs:
             profile: separator
             alignment: 1
             movable: 1
-            dark: 1
-            dpi: 192
-          - os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
-          - os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
             dark: 0
-            dpi: 192
-          - os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
+            dpi: 144
           - os: 26H2
             profile: dropdown
             alignment: 1
@@ -68,27 +86,57 @@ jobs:
           - os: 26H2
             profile: dropdown
             alignment: 0
-            movable: 1
+            movable: 0
             dark: 1
-            dpi: 192
+            dpi: 96
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 96
           - os: 26H2
             profile: dropdown
             alignment: 1
             movable: 1
+            dark: 1
+            dpi: 96
+          - os: 26H2
+            profile: dropdown
+            alignment: 0
+            movable: 1
             dark: 0
-            dpi: 120
+            dpi: 96
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
+            dark: 1
+            dpi: 144
+          - os: 26H2
+            profile: dropdown
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 192
           - os: 26H2
             profile: mixed
-            alignment: 0
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 144
+          - os: 26H2
+            profile: labels
+            alignment: 1
             movable: 0
             dark: 1
             dpi: 120
           - os: 26H2
-            profile: mixed
-            alignment: 0
+            profile: separator
+            alignment: 1
             movable: 1
             dark: 0
-            dpi: 192
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:

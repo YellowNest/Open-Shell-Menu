@@ -85,18 +85,26 @@ function ActivateTestExplorer([IntPtr]$top) {
         $cls=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($top,$cls,256)
         Require ($cls.ToString() -eq 'CabinetWClass' -and [BandProbe]::GetAncestor($top,2) -eq $top) 'Invalid Explorer activation target'
-        if([BandProbe]::GetForegroundWindow() -ne $top){
-            # ALT input releases the foreground lock in the isolated interactive guest.
-            # No toolbar command is dispatched by this activation step.
+        $record.Attempts=@()
+        # Allow asynchronous foreground transitions in the interactive guest.
+        # Each attempt still requires the exact Explorer HWND; no input is sent to a toolbar.
+        for($attempt=1;$attempt -le 3 -and [BandProbe]::GetForegroundWindow() -ne $top;$attempt++){
+            $sample=[ordered]@{Attempt=$attempt;Before=[BandProbe]::GetForegroundWindow().ToInt64()}
             [BandProbe]::keybd_event(0x12,0,0,[UIntPtr]::Zero)
             [BandProbe]::keybd_event(0x12,0,2,[UIntPtr]::Zero)
-            $record.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
-            Start-Sleep -Milliseconds 500
-        }
-        if([BandProbe]::GetForegroundWindow() -ne $top){
-            $record.Method='THREAD_INPUT_HANDOFF'
-            $record.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
-            Start-Sleep -Milliseconds 500
+            $sample.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
+            for($poll=0;$poll -lt 10 -and [BandProbe]::GetForegroundWindow() -ne $top;$poll++){
+                Start-Sleep -Milliseconds 100
+            }
+            if([BandProbe]::GetForegroundWindow() -ne $top){
+                $record.Method='THREAD_INPUT_HANDOFF'
+                $sample.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
+                for($poll=0;$poll -lt 10 -and [BandProbe]::GetForegroundWindow() -ne $top;$poll++){
+                    Start-Sleep -Milliseconds 100
+                }
+            }
+            $sample.After=[BandProbe]::GetForegroundWindow().ToInt64()
+            $record.Attempts+=@($sample)
         }
         $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
         Require $record.Passed 'Selected Explorer window did not acquire foreground ownership'
