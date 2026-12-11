@@ -1,4 +1,4 @@
-name: High contrast accessibility and remaining 200 percent DPI combinations
+name: Windows 11 25H2 high contrast toolbar compatibility
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-accessibility
+      - research/alternate-toolbar-accessibility-25h2
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -28,16 +28,6 @@ jobs:
             dark: 0
             dpi: 96
             contrast: 1
-          - alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 96
-            contrast: 1
-          - alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 96
-            contrast: 1
           - alignment: 1
             movable: 0
             dark: 1
@@ -48,20 +38,15 @@ jobs:
             dark: 0
             dpi: 96
             contrast: 1
+          - alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+            contrast: 1
           - alignment: 0
             movable: 1
             dark: 1
-            dpi: 96
-            contrast: 1
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 96
-            contrast: 1
-          - alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
+            dpi: 120
             contrast: 1
           - alignment: 1
             movable: 1
@@ -69,15 +54,15 @@ jobs:
             dpi: 144
             contrast: 1
           - alignment: 0
-            movable: 0
+            movable: 1
             dark: 1
             dpi: 192
-            contrast: 0
+            contrast: 1
           - alignment: 1
-            movable: 0
+            movable: 1
             dark: 0
             dpi: 192
-            contrast: 0
+            contrast: 1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,16 +144,16 @@ jobs:
             echo "Unable to download verified $(basename "$target")" >&2
             return 1
           }
-          download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
+          # Select Windows 11 media; reject any unexpected build in the guest.
           image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
           sudo docker pull "$image"
           PASS="$(openssl rand -hex 16)"
           sudo docker run -d --name issue2365-win11 \
             --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
             -p 127.0.0.1:8006:8006 \
-            -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e VERSION=11 -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
             -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
-            -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+            -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
             "$image"
           for i in $(seq 1 400); do
             if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
@@ -206,7 +191,7 @@ jobs:
             print(key, r.get(key))
           assert r.get('Terminal') is True, 'Guest did not complete'
           assert r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
-          assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2', r['OS']
+          assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2', r['OS']
           import os
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
