@@ -106,6 +106,33 @@ function ActivateTestExplorer([IntPtr]$top) {
             $sample.After=[BandProbe]::GetForegroundWindow().ToInt64()
             $record.Attempts+=@($sample)
         }
+        if([BandProbe]::GetForegroundWindow() -ne $top){
+            # Only click an exposed, verified non-client caption belonging to
+            # this exact window. Never click a tab, button or content control.
+            $record.CaptionFallback=@{Attempted=$false}
+            $rect=New-Object 'BandProbe+Rect'
+            if([BandProbe]::GetWindowRect($top,[ref]$rect)){
+                $left=[Math]::Max(0,$rect.Left+12)
+                $right=[Math]::Min([BandProbe]::GetSystemMetrics(0)-1,$rect.Right-12)
+                $bottom=[Math]::Min([BandProbe]::GetSystemMetrics(1)-1,$rect.Top+60)
+                for($y=[Math]::Max(0,$rect.Top+8);$y -le $bottom -and -not $record.CaptionFallback.Attempted;$y+=8){
+                    for($x=$left;$x -le $right;$x+=16){
+                        $hit=[BandProbe]::Hit($x,$y)
+                        if($hit -eq $top -and [BandProbe]::NonClientHit($top,$x,$y) -eq 2){
+                            [void][BandProbe]::SetCursorPos($x,$y)
+                            if([BandProbe]::Hit($x,$y) -ne $top -or [BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
+                            $record.CaptionFallback=@{Attempted=$true;X=$x;Y=$y}
+                            $record.Method='VERIFIED_CAPTION_CLICK'
+                            [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                            try { Start-Sleep -Milliseconds 50 }
+                            finally { [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
+                            for($poll=0;$poll -lt 20 -and [BandProbe]::GetForegroundWindow() -ne $top;$poll++){Start-Sleep -Milliseconds 100}
+                            break
+                        }
+                    }
+                }
+            }
+        }
         $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
         Require $record.Passed 'Selected Explorer window did not acquire foreground ownership'
     }finally{

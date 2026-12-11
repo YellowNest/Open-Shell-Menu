@@ -1,4 +1,4 @@
-name: Revalidate previously incomplete custom toolbar configurations
+name: Validate bounded caption activation fallback
 
 permissions:
   contents: read
@@ -26,45 +26,21 @@ jobs:
           - os: 25H2
             profile: mixed
             alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 192
-          - os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-          - os: 25H2
-            profile: mixed
-            alignment: 1
             movable: 1
             dark: 1
             dpi: 96
           - os: 25H2
             profile: mixed
-            alignment: 0
+            alignment: 1
             movable: 0
             dark: 1
-            dpi: 120
-          - os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 1
-            dark: 1
             dpi: 192
-          - os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
           - os: 26H2
-            profile: labels
+            profile: dropdown
             alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
+            movable: 0
+            dark: 1
+            dpi: 96
     steps:
       - uses: actions/checkout@v4
         with:
