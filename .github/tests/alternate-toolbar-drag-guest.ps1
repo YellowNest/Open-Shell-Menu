@@ -671,6 +671,44 @@ function TestPositionAfterExplorerRestart {
     $record.Passed=$true
     Publish 'RESTART_POSITION_PASS'
 }
+function TestToolbarModeTransitions {
+    $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
+    $root='HKCU:\Software\OpenShell\ClassicExplorer'
+    $saved=(Get-ItemProperty $root -Name AlternateToolbarPosition).AlternateToolbarPosition
+    Require ($state.Movable -and $saved -eq 400 -and $state.ExpectedPosition -eq 400) 'Expected a persisted intermediate position before mode transitions'
+    $originalRight=$state.RightAlign
+    $originalMovable=$state.Movable
+    $originalRestart=$state.RestartPosition
+    $originalAlignment=$state.AlignmentTests
+    $originalResize=$state.ResizeSnapshots
+    $state.ModeTransitions=@()
+    try {
+        $modes=@(
+            @{Mode='FIXED_RIGHT';Right=$true;Movable=$false},
+            @{Mode='FIXED_LEFT';Right=$false;Movable=$false},
+            @{Mode='MOVABLE_RESTORED';Right=$originalRight;Movable=$true}
+        )
+        foreach($mode in $modes){
+            $state.RightAlign=$mode.Right
+            $state.Movable=$mode.Movable
+            New-ItemProperty -Path $settings -Name RightAlignAlternateToolbar -PropertyType DWord -Value ([int]$mode.Right) -Force|Out-Null
+            New-ItemProperty -Path $settings -Name MovableAlternateToolbar -PropertyType DWord -Value ([int]$mode.Movable) -Force|Out-Null
+            # The existing restart test also requires a new shell PID,
+            # exact geometry, correct grip presence and an unchanged saved value.
+            TestPositionAfterExplorerRestart
+            $state.ModeTransitions+=@{Mode=$mode.Mode;Movable=$mode.Movable;Restart=$state.RestartPosition;Alignment=$state.AlignmentTests[-1]}
+            Publish 'MODE_TRANSITION_RECORDED'
+        }
+    }finally{
+        $state.RightAlign=$originalRight
+        $state.Movable=$originalMovable
+        $state.RestartPosition=$originalRestart
+        $state.AlignmentTests=$originalAlignment
+        $state.ResizeSnapshots=$originalResize
+    }
+    Require ($state.ModeTransitions.Count -eq 3) 'Incomplete toolbar mode transition verification'
+    Publish 'TOOLBAR_MODE_TRANSITION_PASS'
+}
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -962,7 +1000,7 @@ public static class BandProbe {
     }
     TestHistory $window
     TestTabs $window
-    if($state.Movable){TestPositionAfterExplorerRestart}
+    if($state.Movable){TestPositionAfterExplorerRestart;TestToolbarModeTransitions}
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'

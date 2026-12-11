@@ -1,4 +1,4 @@
-name: Combined installer actual toolbar positioning regression
+name: Combined installer positioning mode transitions and saved position
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/combined-toolbar-position-runtime
+      - research/combined-toolbar-mode-transitions
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -23,16 +23,36 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - alignment: 1
+          - alignment: 0
             movable: 1
             dark: 0
             dpi: 96
+          - alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+          - alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 120
           - alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 120
+          - alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 144
+          - alignment: 1
             movable: 1
             dark: 1
             dpi: 144
           - alignment: 1
-            movable: 0
+            movable: 1
+            dark: 0
+            dpi: 192
+          - alignment: 0
+            movable: 1
             dark: 1
             dpi: 192
     steps:
@@ -196,6 +216,12 @@ jobs:
               print('EXPLORER_RESTART_POSITION_PASS',restart)
           else:
               assert not r.get('RestartPosition'),r.get('RestartPosition')
+          transitions=r['ModeTransitions']
+          assert [x['Mode'] for x in transitions]==['FIXED_RIGHT','FIXED_LEFT','MOVABLE_RESTORED'],transitions
+          assert all(x['Restart']['Passed'] and x['Restart']['Before']==x['Restart']['After']==400 and x['Restart']['OldShellPID']!=x['Restart']['NewShellPID'] and x['Alignment']['Passed'] for x in transitions),transitions
+          assert [x['Alignment']['RightAlign'] for x in transitions]==[True,False,r['RightAlign']],transitions
+          assert [x['Movable'] for x in transitions]==[False,False,True],transitions
+          print('TOOLBAR_MODE_TRANSITION_PASS',transitions)
           assert r['SessionDPI']==int(os.environ['EXPECTED_DPI']),r.get('SessionDPI')
           print('TOOLBAR_DIVIDER_PIXEL_PASS',divider)
           assert all(t['RightAlign']==r['RightAlign'] for t in alignment),alignment
