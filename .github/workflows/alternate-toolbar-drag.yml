@@ -1,4 +1,4 @@
-name: Compare separator activation and delayed visibility on 25H2
+name: Compare native rebar ownership in historical 25H2 failures
 
 permissions:
   contents: read
@@ -25,60 +25,60 @@ jobs:
         include:
           - variant: baseline
             os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 120
-          - variant: baseline
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 120
-          - variant: baseline
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
+            profile: mixed
+            alignment: 1
+            movable: 1
             dark: 1
             dpi: 96
           - variant: baseline
             os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 144
-          - variant: combined
-            os: 25H2
-            profile: separator
+            profile: mixed
             alignment: 0
             movable: 0
             dark: 1
             dpi: 120
-          - variant: combined
+          - variant: baseline
             os: 25H2
             profile: separator
-            alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 120
-          - variant: combined
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 192
+          - variant: baseline
             os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
+            profile: labels
+            alignment: 1
+            movable: 1
             dark: 1
             dpi: 96
           - variant: combined
             os: 25H2
-            profile: separator
+            profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: mixed
             alignment: 0
             movable: 0
             dark: 1
-            dpi: 144
+            dpi: 120
+          - variant: combined
+            os: 25H2
+            profile: separator
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 192
+          - variant: combined
+            os: 25H2
+            profile: labels
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
     steps:
       - uses: actions/checkout@v4
         with:
@@ -231,6 +231,17 @@ jobs:
           for sample in r.get('Snapshots',[]):
               print('WINDOW_TREE',sample['Label'],sample['ExplorerPid'],sample['ClassicExplorerModules'],sample['ModuleError'])
               print('BAND_WINDOWS',sample['BandWindows'])
+              children={c['Handle']:c for c in sample['Children']}
+              for wrapper in sample['BandWindows']:
+                  chain=[]
+                  seen=set()
+                  current=wrapper
+                  while current and current['Handle'] not in seen:
+                      seen.add(current['Handle'])
+                      chain.append((current['Class'],current['Visible'],current['Right']-current['Left'],current['Bottom']-current['Top']))
+                      current=children.get(current['Parent'])
+                  print('BAND_ANCESTRY',r.get('Variant'),r.get('OS',{}).get('UBR'),sample['Label'],chain)
+                  print('BAND_DIRECT_CHILDREN',[c for c in sample['Children'] if c['Parent']==wrapper['Handle']])
               print('TOOLBARS',sample['ConfirmedToolbars'])
               print('ALTERNATE_LAYOUT',sample['AlternateLayout'])
               print('HOSTS',[c for c in sample['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow','toolbarwindow','TravelBand'))])
