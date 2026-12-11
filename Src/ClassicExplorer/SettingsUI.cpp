@@ -549,6 +549,8 @@ static CSetting g_Settings[]={
 	{L"ToolbarListMode",CSetting::TYPE_BOOL,IDS_LIST_MODE,IDS_LIST_MODE_TIP,0,CSetting::FLAG_WARM},
 	{L"SameSizeButtons",CSetting::TYPE_BOOL,IDS_SAME_SIZE,IDS_SAME_SIZE_TIP,0,CSetting::FLAG_WARM,L"ToolbarListMode=0"},
 	{L"ResizeableToolbar",CSetting::TYPE_BOOL,IDS_RESIZEABLE,IDS_RESIZEABLE_TIP,0,CSetting::FLAG_WARM},
+	{L"RightAlignAlternateToolbar",CSetting::TYPE_BOOL,IDS_RIGHT_ALIGN_TOOLBAR,IDS_RIGHT_ALIGN_TOOLBAR_TIP,0,CSetting::FLAG_WARM},
+	{L"MovableAlternateToolbar",CSetting::TYPE_BOOL,IDS_MOVABLE_TOOLBAR,IDS_MOVABLE_TOOLBAR_TIP,0,CSetting::FLAG_WARM},
 
 {L"CustomToolbar",CSetting::TYPE_GROUP,IDS_BUTTONS_SETTINGS,0,0,0,NULL,NULL,&g_CustomToolbarPanel},
 	{L"ToolbarItems",CSetting::TYPE_MULTISTRING,0,0,g_DefaultToolbar,CSetting::FLAG_WARM},
