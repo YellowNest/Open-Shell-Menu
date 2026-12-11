@@ -372,6 +372,7 @@ function TestNarrowToolbar($window) {
     $initialWidth=$original[0].Toolbar.Right-$original[0].Toolbar.Left
     $toolbar=$original[0].Toolbar.Handle
     $root='HKCU:\Software\OpenShell\ClassicExplorer'
+    $record.DPI=$state.ExpectedDPI
     $record.Before=(Get-ItemProperty $root -Name AlternateToolbarPosition).AlternateToolbarPosition
     Require ($record.Before -eq $state.ExpectedPosition) 'Unexpected position before narrowing'
     try {
@@ -958,7 +959,7 @@ public static class BandProbe {
         }
         TestUpButton $window $folder
         TestResize $window $folder
-        if($state.Movable -and $state.ExpectedDPI -eq 96 -and $folder -eq 'C:\Windows'){TestNarrowToolbar $window}
+        if($state.Movable -and $state.ExpectedDPI -in @(96,120,144) -and $folder -eq 'C:\Windows'){TestNarrowToolbar $window}
     }
     TestHistory $window
     TestTabs $window

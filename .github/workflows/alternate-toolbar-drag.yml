@@ -1,4 +1,4 @@
-name: Verify 200 percent DPI with actual maximize and restore states
+name: Narrow-window restoration at 125 and 150 percent DPI
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-maximize-200
+      - research/alternate-toolbar-narrow-scaled
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -24,29 +24,21 @@ jobs:
       matrix:
         include:
           - alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 192
-          - alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 192
-          - alignment: 0
             movable: 1
             dark: 1
-            dpi: 192
+            dpi: 120
           - alignment: 1
             movable: 1
             dark: 0
-            dpi: 192
-          - alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
+            dpi: 120
           - alignment: 0
             movable: 1
             dark: 0
-            dpi: 192
+            dpi: 144
+          - alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -178,7 +170,7 @@ jobs:
           assert r['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT']))
           alignment=r['AlignmentTests']
           print('ALIGNMENT_RESULTS',alignment)
-          narrow_expected=r['Movable'] and int(os.environ['EXPECTED_DPI'])==96
+          narrow_expected=r['Movable'] and int(os.environ['EXPECTED_DPI']) in (96,120,144)
           assert len(alignment)==(10 if r['Movable'] else 6)+(2 if narrow_expected else 0) and all(t['Passed'] for t in alignment),alignment
           if narrow_expected:
               narrow=r['NarrowToolbar']
