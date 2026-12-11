@@ -1,4 +1,4 @@
-name: Extended DPI and alignment coverage using verified installer
+name: 200 percent DPI with full HD display geometry
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/alternate-toolbar-dpi-extended
+      - research/alternate-toolbar-dpi-200
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -24,37 +24,29 @@ jobs:
       matrix:
         include:
           - alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
-          - alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
-          - alignment: 1
-            movable: 1
+            movable: 0
             dark: 0
             dpi: 192
           - alignment: 1
             movable: 0
             dark: 1
-            dpi: 120
+            dpi: 192
           - alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 144
+            movable: 1
+            dark: 1
+            dpi: 192
           - alignment: 1
-            movable: 0
+            movable: 1
+            dark: 0
+            dpi: 192
+          - alignment: 1
+            movable: 1
             dark: 1
             dpi: 192
           - alignment: 0
-            movable: 0
+            movable: 1
             dark: 0
-            dpi: 120
-          - alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 144
+            dpi: 192
     steps:
       - uses: actions/checkout@v4
         with:
@@ -142,6 +134,7 @@ jobs:
             --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
             -p 127.0.0.1:8006:8006 \
             -e VERSION=11e -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+            -e WIDTH=1920 -e HEIGHT=1080 \
             -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
             -v "$ROOT/26h2.iso:/custom.iso:ro" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
             "$image"

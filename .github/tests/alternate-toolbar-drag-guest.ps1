@@ -699,6 +699,7 @@ public static class BandProbe {
     public static IntPtr Hit(int x,int y) {return WindowFromPoint(new Point {X=x,Y=y});}
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
+    [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool IsProcessDPIAware();
     [DllImport("user32.dll",SetLastError=true)] static extern bool ClientToScreen(IntPtr hwnd,ref Point point);
@@ -852,6 +853,8 @@ public static class BandProbe {
         Restart-Computer -Force
         exit
     }
+    $state.Display=@{Width=[BandProbe]::GetSystemMetrics(0);Height=[BandProbe]::GetSystemMetrics(1)}
+    Require ($state.Display.Width -ge 1920 -and $state.Display.Height -ge 1080) 'Full HD display fixture unavailable'
     Publish 'SESSION_DPI_VERIFIED'
     Copy-Item ($source+'setup.exe') C:\OEM\setup.exe -Force
     $state.InstallerSHA256=(Get-FileHash C:\OEM\setup.exe -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -913,6 +916,13 @@ public static class BandProbe {
     foreach($folder in @('C:\Windows','C:\Users')){
         $window=WaitFolder $shell $folder
         Start-Sleep -Seconds 12
+        $top=[IntPtr][long]$window.HWND
+        [void][BandProbe]::ShowWindow($top,9)
+        Require ([BandProbe]::SetWindowPos($top,[IntPtr]::Zero,40,40,1536,840,0x0014)) 'Cannot prepare restored Explorer window'
+        Start-Sleep -Seconds 3
+        $outer=New-Object 'BandProbe+Rect'
+        Require ([BandProbe]::GetWindowRect($top,[ref]$outer)) 'Cannot measure restored window'
+        Require (($outer.Right-$outer.Left) -lt $state.Display.Width) 'Restored fixture already spans entire display'
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
         $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}
