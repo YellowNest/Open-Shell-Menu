@@ -1,4 +1,4 @@
-name: Customized toolbar 25H2 compatibility and dropdown interaction
+name: Complete customized toolbar interaction coverage and incomplete cases
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/combined-toolbar-custom-interaction
+      - research/combined-toolbar-custom-interaction-completion
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -24,78 +24,6 @@ jobs:
       matrix:
         include:
           - os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-          - os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 120
-          - os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-          - os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
-          - os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 120
-          - os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
-          - os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-          - os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-          - os: 25H2
-            profile: dropdown
-            alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 120
-          - os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-          - os: 25H2
-            profile: dropdown
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - os: 25H2
             profile: mixed
             alignment: 1
             movable: 1
@@ -108,11 +36,17 @@ jobs:
             dark: 1
             dpi: 120
           - os: 25H2
-            profile: mixed
+            profile: separator
             alignment: 1
             movable: 1
-            dark: 0
-            dpi: 144
+            dark: 1
+            dpi: 192
+          - os: 25H2
+            profile: labels
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
           - os: 25H2
             profile: mixed
             alignment: 0
@@ -120,17 +54,41 @@ jobs:
             dark: 0
             dpi: 192
           - os: 26H2
-            profile: dropdown
+            profile: labels
             alignment: 0
             movable: 1
             dark: 0
+            dpi: 192
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
+            dark: 1
             dpi: 96
           - os: 26H2
-            profile: mixed
-            alignment: 1
+            profile: dropdown
+            alignment: 0
             movable: 1
             dark: 1
-            dpi: 144
+            dpi: 192
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 120
+          - os: 26H2
+            profile: mixed
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 120
+          - os: 26H2
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 192
     steps:
       - uses: actions/checkout@v4
         with:
