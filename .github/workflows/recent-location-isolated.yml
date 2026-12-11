@@ -1,0 +1,185 @@
+name: All three fixes Recent Documents regression on 25H2
+
+permissions:
+  contents: read
+  actions: read
+
+on:
+  push:
+    branches:
+      - research/combined-recent-final-coverage
+    paths:
+      - '.github/workflows/recent-location-isolated.yml'
+      - '.github/tests/recent-location-isolated-guest.ps1'
+      - '.github/tests/recent-location-isolated-install.bat'
+  workflow_dispatch:
+
+jobs:
+  native-win11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 125
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: combined
+            selection: target
+            source: b3745170b662261f885eba1fab42a530cdea9175
+            artifact: 16524525897
+            digest: sha256:3a4d397585152d33b625982576762f53ff0406a4522b8e826acfd513748102a7
+            run: 48786491210
+            name: combined-toolbar-position-recent-setup
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Prepare guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo test -c /dev/kvm
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
+          cp .github/tests/recent-location-isolated-install.bat "$ROOT/oem/install.bat"
+          cp .github/tests/recent-location-isolated-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
+          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
+          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
+      - name: Verify source and installer provenance
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SOURCE: ${{ matrix.source }}
+          EXPECTED_ARTIFACT: ${{ matrix.artifact }}
+          EXPECTED_DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code b3745170b662261f885eba1fab42a530cdea9175 HEAD -- Src/
+          gh api "repos/YellowNest/Open-Shell-Menu/actions/artifacts/$EXPECTED_ARTIFACT" --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$EXPECTED_SOURCE $EXPECTED_DIGEST false"
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.name }}
+          repository: YellowNest/Open-Shell-Menu
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/issue2365/shared
+      - name: Run real Start menu selection probe
+        shell: bash
+        env:
+          EXPECTED_SOURCE: ${{ matrix.source }}
+          EXPECTED_SELECTION: ${{ matrix.selection }}
+        run: |
+          set -euo pipefail
+          ROOT="$RUNNER_TEMP/issue2365"
+          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
+          test "${installers[0]:-}" != ""
+          test "${#installers[@]}" -eq 1
+          mv "${installers[0]}" "$ROOT/shared/setup.exe"
+          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$EXPECTED_SOURCE"
+          expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
+          actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
+          test "$actual" = "$expected"
+          printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
+          printf '%s\n' "$EXPECTED_SELECTION" > "$ROOT/shared/expected-selection.txt"
+          df -h "$ROOT"
+          free -h
+          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
+          sudo docker pull "$image"
+          # Retry infrastructure only if Windows never published any guest report.
+          # A real functional failure or a partial guest report is never retried.
+          for attempt in 1 2; do
+            echo "VM_BOOT_ATTEMPT=$attempt"
+            storage="$ROOT/storage-$attempt"
+            mkdir -p "$storage"
+            PASS="$(openssl rand -hex 16)"
+            sudo docker run -d --name issue2365-win11 \
+              --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
+              -p 127.0.0.1:8006:8006 \
+              -e VERSION=11 -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
+              -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
+              -v "$storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
+              "$image"
+            for i in $(seq 1 200); do
+              if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          try:
+            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+            sys.exit(0 if r.get('Terminal') else 1)
+          except (OSError,ValueError): sys.exit(1)
+          PY
+              then break; fi
+              if (( i % 8 == 0 )); then
+                echo "GUEST_POLL=$i"
+                ls -lah "$ROOT/shared"
+                sudo docker stats --no-stream issue2365-win11 || true
+                sudo docker logs --tail 20 issue2365-win11 2>&1 || true
+                if test -f "$ROOT/shared/issue2365-report.json"; then
+                  python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
+                fi
+              fi
+              if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
+                echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
+                break
+              fi
+              if (( i >= 100 )) && ! test -s "$ROOT/shared/issue2365-report.json"; then
+                echo 'GUEST_STARTUP_DEADLINE_EXCEEDED'
+                break
+              fi
+              sleep 15
+            done
+            if test -s "$ROOT/shared/issue2365-report.json"; then break; fi
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/boot-attempt-$attempt.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/boot-attempt-$attempt-samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+            sudo rm -rf "$storage"
+            if test -f "$ROOT/shared/guest-launch.txt"; then
+              mv "$ROOT/shared/guest-launch.txt" "$ROOT/evidence/guest-launch-attempt-$attempt.txt"
+            fi
+          done
+          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
+          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
+          import json,sys
+          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
+          print('OS',r.get('OS'))
+          print('RECENT_DOCUMENT_LOCATION_RESULT',r.get('RecentLocationTest'))
+          for line in (r.get('RecentLocationTest') or {}).get('NativeMenuLog',[]):
+            print('NATIVE_MENU_LOG',line)
+          print('FAILURE',r.get('Failure'))
+          assert r.get('Terminal') and r.get('Stage')=='PROBE_COMPLETE',r.get('Failure')
+          assert r['OS']['Build']==26200 and r['OS']['DisplayVersion']=='25H2',r['OS']
+          from pathlib import Path
+          assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
+          t=r['RecentLocationTest']
+          import os
+          expected=os.environ['EXPECTED_SELECTION']
+          assert t['Passed'] and t['UIStage']=='COMPLETE' and t['ExpectedSelection']==expected,t
+          assert (t['UIPassed'] and not t['WrongShortcutSelected']) if expected=='target' else (t['WrongShortcutSelected'] and not t['UIPassed']),t
+          assert t['Fixture']['Target']!=t['UIFixture']['Target'],t
+          print('RECENT_DOCUMENTS_UI_SELECTION_PASS_25H2' if expected=='target' else 'UNPATCHED_RECENT_DOCUMENTS_WRONG_SHORTCUT_SELECTION_REPRODUCED_25H2')
+          PY
+      - name: Collect evidence
+        if: always()
+        shell: bash
+        run: |
+          ROOT="$RUNNER_TEMP/issue2365"
+          mkdir -p "$ROOT/evidence"
+          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
+            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
+            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
+            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
+            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
+          fi
+          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/"*.png "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/StartMenuLog.txt" "$ROOT/evidence/" 2>/dev/null || true
+          cp "$ROOT/shared/guest-launch.txt" "$ROOT/evidence/" 2>/dev/null || true
+          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
+          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: recent-documents-${{ matrix.variant }}-evidence
+          path: ${{ runner.temp }}/issue2365/evidence
+          retention-days: 7
+          if-no-files-found: warn
