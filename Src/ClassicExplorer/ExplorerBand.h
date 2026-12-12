@@ -12,6 +12,7 @@
 
 class CBandWindow: public CWindowImpl<CBandWindow>
 {
+	friend class CExplorerBand;
 public:
 
 	enum
