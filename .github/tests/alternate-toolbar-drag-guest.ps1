@@ -186,20 +186,39 @@ function TestToolbarDrag($layout,[IntPtr]$top,[int]$position,[switch]$Cancel) {
     Require ($grip -ne [IntPtr]::Zero) 'Drag handle absent'
     ActivateTestExplorer $top
     $g=New-Object 'BandProbe+Rect'
-    Require ([BandProbe]::GetWindowRect($grip,[ref]$g)) 'Cannot read drag handle'
+    $toolbarBounds=New-Object 'BandProbe+Rect'
+    $attempts=@()
+    $hit=[IntPtr]::Zero
+    for($attempt=0;$attempt -lt 20;$attempt++){
+        Require ([BandProbe]::GetAncestor($toolbar,2) -eq $top) 'Drag toolbar belongs to another window'
+        Require ([BandProbe]::GetDlgItem($toolbar,0x6E01) -eq $grip) 'Grip identity changed before drag'
+        Require ([BandProbe]::GetWindowRect($grip,[ref]$g) -and [BandProbe]::GetWindowRect($toolbar,[ref]$toolbarBounds)) 'Cannot read live drag bounds'
+        $px=$g.Left+[int][Math]::Floor(($g.Right-$g.Left)/2)
+        $py=[int][Math]::Floor(($g.Top+$g.Bottom)/2)
+        $hit=[BandProbe]::Hit($px,$py)
+        $hitName=[Text.StringBuilder]::new(256)
+        [void][BandProbe]::GetClassName($hit,$hitName,256)
+        $attempts+=@{Attempt=$attempt;X=$px;Y=$py;Hit=$hit.ToInt64();HitClass=$hitName.ToString();HitRoot=[BandProbe]::GetAncestor($hit,2).ToInt64();Foreground=[BandProbe]::GetForegroundWindow().ToInt64();Visible=[BandProbe]::IsWindowVisible($grip);GripLeft=$g.Left;GripTop=$g.Top;GripRight=$g.Right;GripBottom=$g.Bottom;ToolbarLeft=$toolbarBounds.Left;ToolbarRight=$toolbarBounds.Right}
+        if($hit -eq $grip -and [BandProbe]::GetForegroundWindow() -eq $top){break}
+        Start-Sleep -Milliseconds 250
+    }
+    $state.DragHitProbe=@{Target=$position;Grip=$grip.ToInt64();Top=$top.ToInt64();Attempts=$attempts}
+    Publish 'DRAG_HIT_PROBED'
+    Require ($hit -eq $grip -and [BandProbe]::GetForegroundWindow() -eq $top) 'Grip is occluded after bounded layout stabilization'
     $first=[BandProbe]::ButtonRect($toolbar,0)
     $last=[BandProbe]::ButtonRect($toolbar,2)
     $gw=$g.Right-$g.Left
-    $free=($layout.Toolbar.Right-$layout.Toolbar.Left)-($last.Right-$first.Left)-$gw
+    $free=($toolbarBounds.Right-$toolbarBounds.Left)-($last.Right-$first.Left)-$gw
     Require ($free -gt 100) 'Insufficient space for drag fixture'
     $grab=[int][Math]::Floor($gw/2)
     $x=$g.Left+$grab
     $y=[int][Math]::Floor(($g.Top+$g.Bottom)/2)
-    $target=$layout.Toolbar.Left+$grab+[int][Math]::Round($free*$position/1000)
+    $target=$toolbarBounds.Left+$grab+[int][Math]::Round($free*$position/1000)
     $savedBefore=$state.ExpectedPosition
     Require ([BandProbe]::Hit($x,$y) -eq $grip) 'Grip is occluded'
     Require ([BandProbe]::SetCursorPos($x,$y)) 'Cannot position pointer at grip'
     Start-Sleep -Milliseconds 150
+    Require ([BandProbe]::Hit($x,$y) -eq $grip -and [BandProbe]::GetForegroundWindow() -eq $top) 'Grip changed after pointer positioning'
     [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
     try{
         Start-Sleep -Milliseconds 150
