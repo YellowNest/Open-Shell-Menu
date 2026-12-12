@@ -1170,6 +1170,59 @@ public static class BandProbe {
         $state.NativeToggleObservations+=@($result)
         Publish 'NATIVE_TOGGLE_OBSERVED'
     }
+    # Exercise the actual visible native or fallback toolbar across resizes.
+    # Preserve the original four snapshots and four show/hide observations.
+    $state.ResizeLifecycle=@()
+    $top=[IntPtr][long]$toggleWindow.HWND
+    ActivateTestExplorer $top
+    foreach($mode in @('MAXIMIZED','RESTORED','MAXIMIZED','RESTORED')){
+        $command=if($mode -eq 'MAXIMIZED'){3}else{9}
+        [void][BandProbe]::ShowWindow($top,$command)
+        Start-Sleep -Seconds 3
+        Snapshot $toggleWindow ('RESIZE '+$mode) $true
+        $sample=$state.ResizeSnapshots[-1]
+        $owned=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+        $valid=$false
+        $isFallback=$false
+        $view=$null
+        if($owned.Count -eq 1){
+            $t=$owned[0]
+            $isFallback=($t.NativeOwnership -eq 2)
+            if($isFallback){
+                $layout=@($sample.AlternateLayout|Where-Object {$_.Toolbar.Handle -eq $t.Handle -and $_.FitsHost -and $_.SeparateFromContent})
+                $valid=($layout.Count -eq 1)
+                if($valid){$view=$layout[0].View}
+            }else{
+                $chain=@($t.NativeAncestors)
+                $valid=($chain.Count -ge 5 -and $chain[1].Class -eq 'ReBarWindow32' -and $chain[2].Class -eq 'WorkerW' -and $chain[-1].Handle -eq $top.ToInt64() -and @($chain|Where-Object {-not $_.Visible -or $_.Width -le 0 -or $_.Height -le 0}).Count -eq 0)
+            }
+        }
+        $state.ResizeLifecycle+=@{Mode=$mode;Zoomed=[BandProbe]::IsZoomed($top);VisibleCount=$owned.Count;LayoutValid=$valid;Fallback=$isFallback;Owned=$owned;View=$view}
+        Publish 'NATIVE_RESIZE_RECORDED'
+    }
+    # Hiding the independent fallback must remove its reserved row, not
+    # merely hide the toolbar. Compare the same view at the same window size.
+    $last=$state.ResizeLifecycle[-1]
+    [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$false,$null)
+    Start-Sleep -Seconds 3
+    Snapshot $toggleWindow 'AFTER RESIZE HIDE' $true
+    $hidden=$state.ResizeSnapshots[-1]
+    $remaining=@($hidden.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+    $restored=$null
+    if($last.Fallback -and $null -ne $last.View){
+        $view=@($hidden.Children|Where-Object {$_.Handle -eq $last.View.Handle})
+        $host=@($hidden.Children|Where-Object {$_.Handle -eq $last.View.Parent})
+        $restored=($view.Count -eq 1 -and $host.Count -eq 1 -and $view[0].Visible -and $view[0].Top -eq $host[0].Top -and $view[0].Bottom -eq $last.View.Bottom)
+    }
+    $state.ResizeHide=@{VisibleCount=$remaining.Count;FallbackWasVisible=$last.Fallback;ContentRestored=$restored;Owned=$hidden.NativeOwnedToolbars}
+    [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
+    Start-Sleep -Seconds 5
+    Snapshot $toggleWindow 'AFTER RESIZE SHOW'
+    $sample=$state.Snapshots[-1]
+    TestUpButton $toggleWindow 'C:\Windows'
+    $state.PostResizeNavigation=$state.NavigationTests[-1]
+    $state.NavigationTests=@($state.NavigationTests[0..($state.NavigationTests.Count-2)])
+    $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
     $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{
