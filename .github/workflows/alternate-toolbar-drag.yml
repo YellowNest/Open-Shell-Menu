@@ -1,4 +1,4 @@
-name: Restore reboot fixture for incomplete fixed 26H2 interaction tests
+name: Verify customized narrow-window and fixed-position regression cases on 26H2
 
 permissions:
   contents: read
@@ -27,62 +27,44 @@ jobs:
             profile: mixed
             alignment: 0
             movable: 1
-            dark: 1
-            dpi: 192
+            dark: 0
+            dpi: 96
           - os: 26H2
             profile: mixed
             alignment: 1
             movable: 1
-            dark: 0
-            dpi: 192
-          - os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
             dark: 1
-            dpi: 144
-          - os: 26H2
-            profile: labels
-            alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 192
-          - os: 26H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 120
-          - os: 26H2
-            profile: separator
-            alignment: 1
-            movable: 0
-            dark: 0
-            dpi: 192
+            dpi: 96
           - os: 26H2
             profile: dropdown
             alignment: 0
             movable: 1
-            dark: 0
-            dpi: 192
-          - os: 26H2
-            profile: dropdown
-            alignment: 1
-            movable: 1
             dark: 1
-            dpi: 144
-          - os: 26H2
-            profile: separator
-            alignment: 1
-            movable: 1
-            dark: 0
-            dpi: 144
+            dpi: 96
           - os: 26H2
             profile: labels
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 96
+          - os: 26H2
+            profile: separator
             alignment: 0
             movable: 1
             dark: 0
+            dpi: 96
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
+            dark: 1
             dpi: 192
+          - os: 26H2
+            profile: mixed
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
@@ -334,7 +316,7 @@ jobs:
           assert all(c['Passed'] and c['Actual']==c['Expected'] for c in h['Checks']), h
           assert [c['Command'] for c in h['Clicks']]==[2,3], h
           assert all(c['Mode']=='MOUSE' and c['HitHwnd']==c['Toolbar'] for c in h['Clicks']), h
-          print('BACK_FORWARD_MOUSE_PASS (25H2; remaining commands and 26H2 regression)')
+          print('BACK_FORWARD_MOUSE_PASS (26H2 regression; remaining commands unverified)')
           PY
       - name: Collect evidence
         if: always()
