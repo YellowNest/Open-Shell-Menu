@@ -1012,11 +1012,14 @@ public static class BandProbe {
         $state.InstallFiles+=@{Registration=$key;Path=$dllPath;SHA256=$hash}
     }
     Publish 'COM_SERVERS_VERIFIED'
-    $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
-    New-Item -Path $settings -Force|Out-Null
-    # ShowedToolbar is stored at the component root, not its Settings child.
+    # Registry New-Item -Force can replace an existing key and its children.
+    # Create the parent first, and never recreate existing component keys.
     $componentRoot='HKCU:\Software\OpenShell\ClassicExplorer'
-    New-Item -Path $componentRoot -Force|Out-Null
+    if(-not (Test-Path -LiteralPath $componentRoot)){New-Item -Path $componentRoot -Force|Out-Null}
+    $settings=Join-Path $componentRoot 'Settings'
+    if(-not (Test-Path -LiteralPath $settings)){New-Item -Path $settings|Out-Null}
+    Require ((Test-Path -LiteralPath $componentRoot) -and (Test-Path -LiteralPath $settings)) 'Component settings key unavailable'
+    # ShowedToolbar is stored at the component root, not its Settings child.
     Remove-ItemProperty $componentRoot -Name ShowedToolbar -ErrorAction SilentlyContinue
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
     Require ($null -eq (Get-ItemProperty $componentRoot -Name ShowedToolbar -ErrorAction SilentlyContinue)) 'Auto activation marker was not cleared'
