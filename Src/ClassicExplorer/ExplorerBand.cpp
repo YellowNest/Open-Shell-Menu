@@ -2160,6 +2160,7 @@ CExplorerBand::CExplorerBand( void )
 {
 	m_bSubclassRebar=GetWinVersion()>=WIN_VER_WIN7;
 	m_bSubclassedRebar=false;
+	m_bSynchronizingNativeVisibility=false;
 	m_TopWindow=NULL;
 }
 
@@ -2350,6 +2351,28 @@ STDMETHODIMP CExplorerBand::ResizeBorderDW( const RECT* prcBorder, IUnknown* pun
 	return E_NOTIMPL;
 }
 
+// Limit native visibility reconciliation to the tab-hosted 25H2 rebar.
+// Never alter another band's state or force visibility without a ShowDW request.
+static bool Is25H2TabRebar( HWND rebar, HWND top )
+{
+	if (!IsWindow(rebar) || GetAncestor(rebar,GA_ROOT)!=top ||
+		GetWindowThreadProcessId(rebar,NULL)!=GetCurrentThreadId())
+		return false;
+	wchar_t name[128]={};
+	if (!GetClassName(rebar,name,_countof(name)) || _wcsicmp(name,REBARCLASSNAME)!=0)
+		return false;
+	HWND worker=GetParent(rebar);
+	if (!GetClassName(worker,name,_countof(name)) || _wcsicmp(name,L"WorkerW")!=0)
+		return false;
+	HWND tab=GetParent(worker);
+	if (!GetClassName(tab,name,_countof(name)) || _wcsicmp(name,L"ShellTabWindowClass")!=0)
+		return false;
+	typedef LONG (WINAPI *GetVersionProc)(OSVERSIONINFOW *);
+	GetVersionProc getVersion=(GetVersionProc)GetProcAddress(GetModuleHandle(L"ntdll.dll"),"RtlGetVersion");
+	OSVERSIONINFOW version={sizeof(version)};
+	return getVersion && getVersion(&version)==0 && version.dwBuildNumber==26200;
+}
+
 STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 {
 	if (m_bSubclassRebar && m_bSubclassedRebar)
@@ -2381,6 +2404,30 @@ STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 	}
 	else
 		ShowWindow(m_BandWindow.GetToolbar(),fShow?SW_SHOW:SW_HIDE);
+	// A tab-hosted rebar may retain RBBS_HIDDEN even when its child receives
+	// ShowDW(TRUE). Reconcile only the exact toolbar registered in that rebar.
+	if (fShow && !m_bSynchronizingNativeVisibility)
+	{
+		HWND toolbar=m_BandWindow.GetToolbar();
+		HWND rebar=GetParent(toolbar);
+		if (IsWindow(toolbar) && Is25H2TabRebar(rebar,m_TopWindow))
+		{
+			int count=(int)SendMessage(rebar,RB_GETBANDCOUNT,0,0);
+			for (int i=0;i<count;i++)
+			{
+				REBARBANDINFO info={sizeof(info),RBBIM_STYLE|RBBIM_CHILD};
+				if (!SendMessage(rebar,RB_GETBANDINFO,i,(LPARAM)&info) || info.hwndChild!=toolbar)
+					continue;
+				if (info.fStyle&RBBS_HIDDEN)
+				{
+					m_bSynchronizingNativeVisibility=true;
+					SendMessage(rebar,RB_SHOWBAND,i,TRUE);
+					m_bSynchronizingNativeVisibility=false;
+				}
+				break;
+			}
+		}
+	}
 	return S_OK;
 }
 

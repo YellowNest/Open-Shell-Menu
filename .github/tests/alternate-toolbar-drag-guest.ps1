@@ -80,7 +80,18 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     $rebarChildren=@(foreach($hostEntry in $list | Where-Object {$_.Class -eq 'ReBarWindow32'}){
         @{Handle=$hostEntry.Handle;Children=@($list|Where-Object {$_.Parent -eq $hostEntry.Handle})}
     })
-    $snapshot=@{RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    # A deskband toolbar may be reparented directly into the native rebar.
+    # Record matching button fingerprints without claiming they prove ownership.
+    $nativeCandidates=@()
+    foreach($rebarEntry in $rebarChildren){
+        foreach($child in @($rebarEntry.Children|Where-Object {$_.Class -eq 'ToolbarWindow32'})){
+            $hwnd=[IntPtr][long]$child.Handle
+            $count=[BandProbe]::ToolbarQuery($hwnd,0x418,0)
+            $indices=@(1..3|ForEach-Object {[BandProbe]::ToolbarQuery($hwnd,0x419,[uint32]$_)})
+            $nativeCandidates+=@{Handle=$child.Handle;Parent=$child.Parent;Visible=$child.Visible;Width=$child.Right-$child.Left;Height=$child.Bottom-$child.Top;ButtonCount=$count;Indices=$indices;MatchesFixture=($count -eq $state.ExpectedButtonCount -and ($indices -join ',') -eq '0,1,2')}
+        }
+    }
+    $snapshot=@{NativeToolbarCandidates=$nativeCandidates;RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
@@ -1003,7 +1014,12 @@ public static class BandProbe {
     Publish 'COM_SERVERS_VERIFIED'
     $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
     New-Item -Path $settings -Force|Out-Null
+    # ShowedToolbar is stored at the component root, not its Settings child.
+    $componentRoot='HKCU:\Software\OpenShell\ClassicExplorer'
+    New-Item -Path $componentRoot -Force|Out-Null
+    Remove-ItemProperty $componentRoot -Name ShowedToolbar -ErrorAction SilentlyContinue
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
+    Require ($null -eq (Get-ItemProperty $componentRoot -Name ShowedToolbar -ErrorAction SilentlyContinue)) 'Auto activation marker was not cleared'
     $testItems=[string[]]@('Items=UpItem,BackItem,ForwardItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3','BackItem.Command=back','BackItem.Icon=,2','BackItem.IconDisabled=,3','ForwardItem.Command=forward','ForwardItem.Icon=,2','ForwardItem.IconDisabled=,3')
     $state.Variant=(Get-Content ($source+'variant.txt') -TotalCount 1).Trim()
     $state.NoInitialToolbar=([int](Get-Content ($source+'noinitial.txt') -TotalCount 1).Trim() -eq 1)
