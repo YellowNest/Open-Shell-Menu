@@ -96,6 +96,8 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
         $ownership=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2').ToInt64()
         if($ownership -in @(1,2)){
             $child.NativeOwnership=$ownership
+            $child.FallbackReason=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.FallbackReason').ToInt64()
+            $child.ReservationMode=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.Reservation').ToInt64()
             $child.NativeState=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.State').ToInt64()
             $chain=@()
             $ancestor=$hwnd
@@ -1129,7 +1131,7 @@ public static class BandProbe {
         $nativeVisible=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
         $fallbacks=@($nativeVisible|Where-Object {$_.NativeOwnership -eq 2})
         $validFallbacks=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent -and $fallbacks.Handle -contains $_.Toolbar.Handle})
-        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;NativeVisibleCount=$nativeVisible.Count;FallbackCount=$fallbacks.Count;ValidFallbackCount=$validFallbacks.Count;NativeOwnedToolbars=$sample.NativeOwnedToolbars;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
+        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;NativeVisibleCount=$nativeVisible.Count;FallbackCount=$fallbacks.Count;ValidFallbackCount=$validFallbacks.Count;BorrowedCount=@($fallbacks|Where-Object {$_.ReservationMode -eq 1}).Count;NativeOwnedToolbars=$sample.NativeOwnedToolbars;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
         Publish 'LAYOUT_OBSERVATION_RECORDED'
         # Preserve the original four observations. Capture a separate, bounded
         # series only when the initial independent toolbar is absent.

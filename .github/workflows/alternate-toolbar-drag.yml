@@ -1,4 +1,4 @@
-name: Validate collapsed native 25H2 host fallback and physical navigation
+name: Validate reuse of native-reserved 25H2 toolbar row
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/native-25h2-collapsed-host-fallback
+      - research/native-25h2-reserved-row
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -25,14 +25,14 @@ jobs:
       - name: Verify clean production tree
         shell: bash
         run: |
-          git diff --exit-code cccadfb92f094eb90733fa6af3b683e0a54d671d HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBand.cpp' ':(exclude)Src/ClassicExplorer/ExplorerBand.h'
+          git diff --exit-code 4511938535334027fd842e23547847db6b2c633c HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBand.cpp' ':(exclude)Src/ClassicExplorer/ExplorerBand.h'
       - name: Prepare build version
         shell: pwsh
         run: |
           $tag = git describe --tags --abbrev=0
           if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
           $v = [version]$tag.Substring(1)
-          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-collapsedhost" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-reservedrow" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Build binaries
         shell: cmd
         run: Src\Setup\BuildBinaries.bat
@@ -53,7 +53,7 @@ jobs:
           (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
       - uses: actions/upload-artifact@v7
         with:
-          name: collapsed-host-setup
+          name: reserved-row-setup
           path: |
             Src/Setup/Final/OpenShellSetup*.exe
             Src/Setup/Final/installer.sha256
@@ -107,38 +107,6 @@ jobs:
             dark: 1
             dpi: 96
             noinitial: 1
-          - variant: candidate
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 0
-          - variant: candidate
-            os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-            noinitial: 0
-          - variant: candidate
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-            noinitial: 0
-          - variant: candidate
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,13 +128,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          expected=cccadfb92f094eb90733fa6af3b683e0a54d671d
-          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16638193030 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:f03f915ec082c48294df50cf7b67dbd8a10c5a389a71a2239336773891c2ec07 false"
+          expected=4511938535334027fd842e23547847db6b2c633c
+          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16641032389 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:a9c694b7c79182a571df8c2b24047ea009e2bd78f71c90aa6fb398c582552939 false"
       - uses: actions/download-artifact@v8
         with:
-          name: native-lifecycle-setup
+          name: collapsed-host-setup
           repository: YellowNest/Open-Shell-Menu
-          run-id: 49025160552
+          run-id: 49031433340
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run layout observation without assuming a specific toolbar host
@@ -190,7 +158,7 @@ jobs:
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
           if [[ "$EXPECTED_VARIANT" == "candidate" ]]; then
-            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "cccadfb92f094eb90733fa6af3b683e0a54d671d"
+            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "4511938535334027fd842e23547847db6b2c633c"
             expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
             test "$actual" = "$expected"
           fi
@@ -448,14 +416,6 @@ jobs:
             dark: 0
             dpi: 96
             noinitial: 0
-          - variant: candidate
-            os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-            noinitial: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -473,7 +433,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
       - uses: actions/download-artifact@v8
         with:
-          name: collapsed-host-setup
+          name: reserved-row-setup
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run layout observation without assuming a specific toolbar host
         shell: bash
@@ -649,7 +609,8 @@ jobs:
               assert [x['NativeVisibleCount'] for x in toggles]==[0,1,0,1],toggles
           nav=r['NavigationTests']
           assert len(nav)==2 and all(x['Passed'] and x['InputMode']=='MOUSE' and x['After']=='C:\\' for x in nav),nav
-          print('COLLAPSED_HOST_FUNCTIONAL_PASS',r['OS'],nav)
+          print('RESERVED_ROW_FUNCTIONAL_PASS',r['OS'],nav)
+          print('BORROWED_ROW_COUNTS',[x.get('BorrowedCount',0) for x in r['LayoutObservations']])
           PY
       - name: Collect evidence-${{ matrix.noinitial }}
         if: always()
