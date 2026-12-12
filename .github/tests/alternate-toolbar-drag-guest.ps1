@@ -95,6 +95,18 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
         $hwnd=[IntPtr][long]$child.Handle
         if([BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2').ToInt64() -eq 1){
             $child.NativeState=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.State').ToInt64()
+            $chain=@()
+            $ancestor=$hwnd
+            for($i=0;$i -lt 12 -and $ancestor -ne [IntPtr]::Zero;$i++){
+                $class=[Text.StringBuilder]::new(256)
+                [void][BandProbe]::GetClassName($ancestor,$class,256)
+                $bounds=New-Object 'BandProbe+Rect'
+                [void][BandProbe]::GetWindowRect($ancestor,[ref]$bounds)
+                $chain+=@{Handle=$ancestor.ToInt64();Class=$class.ToString();Visible=[BandProbe]::IsWindowVisible($ancestor);Width=$bounds.Right-$bounds.Left;Height=$bounds.Bottom-$bounds.Top}
+                if($ancestor -eq $h){break}
+                $ancestor=[BandProbe]::GetParent($ancestor)
+            }
+            $child.NativeAncestors=$chain
             $child
         }
     })
