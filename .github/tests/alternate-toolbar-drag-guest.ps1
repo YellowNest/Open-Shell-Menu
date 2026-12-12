@@ -144,7 +144,17 @@ function ActivateTestExplorer([IntPtr]$top,[bool]$forceCaption=$false) {
                 }
             }
         }
-        if($forceCaption){Require ($record.Method -eq 'VERIFIED_CAPTION_CLICK' -and $record.CaptionFallback.Attempted) 'Forced caption fallback did not execute'}
+        if($forceCaption){
+            if($record.Method -eq 'VERIFIED_CAPTION_CLICK' -and $record.CaptionFallback.Attempted){
+                $record.CaptionOutcome='CLICK_EXECUTED'
+            }elseif($record.CaptionFallback.Samples -gt 0 -and -not $record.CaptionFallback.HitHistogram.ContainsKey('2') -and [BandProbe]::GetForegroundWindow() -eq $top){
+                # Modern Explorer may expose no native HTCAPTION in the sampled region.
+                # This is an unavailable fixture, not evidence that the fallback works.
+                $record.CaptionOutcome='NO_VERIFIED_CAPTION'
+            }else{
+                throw 'Forced caption fallback did not execute despite a candidate or incomplete scan'
+            }
+        }
         $record.Passed=([BandProbe]::GetForegroundWindow() -eq $top)
         Require $record.Passed 'Selected Explorer window did not acquire foreground ownership'
     }finally{
@@ -1151,7 +1161,11 @@ public static class BandProbe {
         # alone does not guarantee foreground ownership on modern Explorer.
         ActivateTestExplorer $probeTop
         ActivateTestExplorer $probeTop $true
-        $state.ForcedCaptionProbe.Passed=$true
+        $caption=$state.ActivationTests[-1]
+        $state.ForcedCaptionProbe.Outcome=$caption.CaptionOutcome
+        $state.ForcedCaptionProbe.Passed=($caption.CaptionOutcome -eq 'CLICK_EXECUTED')
+        $state.ForcedCaptionProbe.Applicable=$state.ForcedCaptionProbe.Passed
+        $state.ForcedCaptionProbe.Evidence=$caption.CaptionFallback
     }catch{
         $state.ForcedCaptionProbe.Error=$_.Exception.Message
     }
@@ -1173,7 +1187,7 @@ public static class BandProbe {
     }
     $state.MarkerAbsent=(-not (Test-Path $trace))
     Require $state.MarkerAbsent 'Diagnostic marker unexpectedly exists after tests'
-    Require $state.ForcedCaptionProbe.Passed ('Forced caption probe: '+$state.ForcedCaptionProbe.Error)
+    Require ($state.ForcedCaptionProbe.Outcome -in @('CLICK_EXECUTED','NO_VERIFIED_CAPTION')) ('Forced caption probe: '+$state.ForcedCaptionProbe.Error)
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message

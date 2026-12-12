@@ -1,4 +1,4 @@
-name: Verify customized narrow-window and fixed-position regression cases on 26H2
+name: Separate native caption coverage from custom toolbar functional regression
 
 permissions:
   contents: read
@@ -64,6 +64,18 @@ jobs:
             alignment: 0
             movable: 0
             dark: 0
+            dpi: 144
+          - os: 26H2
+            profile: labels
+            alignment: 1
+            movable: 0
+            dark: 1
+            dpi: 120
+          - os: 26H2
+            profile: separator
+            alignment: 1
+            movable: 1
+            dark: 1
             dpi: 144
     steps:
       - uses: actions/checkout@v4
@@ -197,7 +209,7 @@ jobs:
           python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
           import json,sys
           with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          for key in ('Stage','OS','DpiResumeMarkerPresent','ScriptSession','ScriptIdentity','DpiResumeTask','ExpectedDPI','SessionDPI','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
+          for key in ('Stage','OS','DpiResumeMarkerPresent','ScriptSession','ScriptIdentity','DpiResumeTask','ExpectedDPI','SessionDPI','MarkerAbsent','InstallerSHA256','RegisteredBand','RegisteredBHO','InstallFiles','Calls','NavigationTests','ResizeTests','TabTests','HistoryTests','ActivationTests','ForcedCaptionProbe','VisibleBands','VisibleSeparateLayouts','VisibleBandWrappers','TargetBuildReached','Observation','TracePath','Trace','CrashEvents','CrashQueryStatus','CrashQueryError','Failure','FailureLine','FailurePosition','FailureStack','FailureId'):
             print(key, r.get(key))
           print('DROPDOWN_DIAGNOSTICS',r.get('DropdownTests'))
           for sample in r.get('Snapshots',[]):
@@ -279,6 +291,17 @@ jobs:
           assert len(tests)==2, 'Missing navigation test results'
           activation=r.get('ActivationTests',[])
           assert len(activation)>=4 and all(a['Passed'] and a['After']==a['Target'] for a in activation), activation
+          forced=[a for a in activation if a.get('ForcedCaption')]
+          assert len(forced)==1,forced
+          caption=r['ForcedCaptionProbe']
+          evidence=forced[0]['CaptionFallback']
+          assert caption['Outcome']==forced[0]['CaptionOutcome'] and caption['Evidence']==evidence,caption
+          if caption['Outcome']=='CLICK_EXECUTED':
+              assert caption['Passed'] and caption['Applicable'] and evidence['Attempted'] and forced[0]['Method']=='VERIFIED_CAPTION_CLICK',caption
+              print('NATIVE_CAPTION_CLICK_PASS')
+          else:
+              assert caption['Outcome']=='NO_VERIFIED_CAPTION' and not caption['Passed'] and not caption['Applicable'] and not evidence['Attempted'] and evidence['Samples']>0 and '2' not in evidence['HitHistogram'],caption
+              print('NATIVE_CAPTION_CLICK_NOT_COVERED: no verified HTCAPTION in sampled region',evidence)
           for t in tests:
             assert t['Passed'] and t.get('Before')==t['Folder'] and t.get('After')=='C:\\', t
           print('UP_BUTTON_NAVIGATION_PASS (26H2 regression; other commands unverified)')
