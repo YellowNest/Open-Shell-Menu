@@ -91,7 +91,14 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
             $nativeCandidates+=@{Handle=$child.Handle;Parent=$child.Parent;Visible=$child.Visible;Width=$child.Right-$child.Left;Height=$child.Bottom-$child.Top;ButtonCount=$count;Indices=$indices;MatchesFixture=($count -eq $state.ExpectedButtonCount -and ($indices -join ',') -eq '0,1,2')}
         }
     }
-    $snapshot=@{NativeToolbarCandidates=$nativeCandidates;RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $owned=@(foreach($child in $list|Where-Object {$_.Class -eq 'ToolbarWindow32'}){
+        $hwnd=[IntPtr][long]$child.Handle
+        if([BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2').ToInt64() -eq 1){
+            $child.NativeState=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.State').ToInt64()
+            $child
+        }
+    })
+    $snapshot=@{NativeOwnedToolbars=$owned;NativeToolbarCandidates=$nativeCandidates;RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
@@ -311,7 +318,12 @@ function TestUpButton($window,[string]$folder) {
     try {
         $sample=$state.Snapshots[-1]
         $layout=$sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent}|Select-Object -First 1
-        Require ($null -ne $layout) 'No verified alternate toolbar to click'
+        if($state.OS.Build -eq 26200){
+            $owned=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+            Require ($owned.Count -eq 1) 'Expected exactly one visible marked native toolbar'
+            $layout=@{Toolbar=$owned[0]}
+        }
+        Require ($null -ne $layout) 'No verified toolbar to click'
         $toolbar=[IntPtr][long]$layout.Toolbar.Handle
         $top=[IntPtr][long]$sample.Hwnd
         $record.ToolbarHwnd=$toolbar.ToInt64()
@@ -777,6 +789,7 @@ public static class BandProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hwnd,string name);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
@@ -1099,11 +1112,12 @@ public static class BandProbe {
         $visible=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
         $independent=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
         if(-not $state.Contains('LayoutObservations')){$state.LayoutObservations=@()}
-        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
+        $nativeVisible=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;NativeVisibleCount=$nativeVisible.Count;NativeOwnedToolbars=$sample.NativeOwnedToolbars;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
         Publish 'LAYOUT_OBSERVATION_RECORDED'
         # Preserve the original four observations. Capture a separate, bounded
         # series only when the initial independent toolbar is absent.
-        if($independent.Count -ne 1){
+        if($independent.Count -ne 1 -and $nativeVisible.Count -ne 1){
             if(-not $state.Contains('DelayedLayoutObservations')){$state.DelayedLayoutObservations=@()}
             foreach($delay in @(5,10,15)){
                 Start-Sleep -Seconds $delay
@@ -1114,6 +1128,7 @@ public static class BandProbe {
                 Publish 'DELAYED_LAYOUT_OBSERVATION_RECORDED'
             }
         }
+        TestUpButton $window $folder
     }
     # Explicitly exercise the public native toolbar show/hide lifecycle in one
     # fresh folder. Keep the four baseline observations separate.
@@ -1134,6 +1149,7 @@ public static class BandProbe {
         $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
         $result.Snapshot=$sample
         $result.VisibleCount=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
+        $result.NativeVisibleCount=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
         $result.WrapperCount=@($sample.BandWindows).Count
         $state.NativeToggleObservations+=@($result)
         Publish 'NATIVE_TOGGLE_OBSERVED'

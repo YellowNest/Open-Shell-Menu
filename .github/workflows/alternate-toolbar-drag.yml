@@ -1,318 +1,61 @@
-name: Compare pinned native visibility candidate with corrected registry fixture
+name: Native 25H2 lifecycle and real navigation validation
 
 permissions:
   contents: read
   actions: read
 
+# Prepared for the next available test slots.
 on:
-  push:
-    branches:
-      - research/native-25h2-band-visibility
-    paths:
-      - '.github/workflows/alternate-toolbar-drag.yml'
-      - '.github/tests/alternate-toolbar-drag-guest.ps1'
-      - '.github/tests/alternate-toolbar-drag-install.bat'
-      - 'Src/ClassicExplorer/**'
   workflow_dispatch:
 
 jobs:
-  control-win11:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 150
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - variant: combined
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 0
-          - variant: combined
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 1
-          - variant: combined
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 0
-          - variant: combined
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 1
-          - variant: combined
-            os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 0
-          - variant: combined
-            os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 1
-          - variant: combined
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-            noinitial: 0
-          - variant: combined
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-            noinitial: 1
+  build-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Prepare guest
+      - name: Verify clean production tree
         shell: bash
         run: |
-          set -euo pipefail
-          sudo test -c /dev/kvm
-          ROOT="$RUNNER_TEMP/issue2365"
-          mkdir -p "$ROOT/storage" "$ROOT/oem" "$ROOT/shared" "$ROOT/evidence"
-          cp .github/tests/alternate-toolbar-drag-install.bat "$ROOT/oem/install.bat"
-          cp .github/tests/alternate-toolbar-drag-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
-          export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
-          pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
-      - name: Verify identical source and pinned artifact
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+          git diff --exit-code f85849ca4584cb211e7eb352b01385cf2e8bb195 HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBand.cpp' ':(exclude)Src/ClassicExplorer/ExplorerBand.h'
+      - name: Prepare build version
+        shell: pwsh
         run: |
-          set -euo pipefail
-          expected=b3745170b662261f885eba1fab42a530cdea9175
-          git diff --exit-code "$expected" HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBand.cpp' ':(exclude)Src/ClassicExplorer/ExplorerBand.h'
-          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16524525897 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:3a4d397585152d33b625982576762f53ff0406a4522b8e826acfd513748102a7 false"
-      - uses: actions/download-artifact@v8
-        if: matrix.variant == 'combined'
-        with:
-          name: combined-toolbar-position-recent-setup
-          repository: YellowNest/Open-Shell-Menu
-          run-id: 48786491210
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/issue2365/shared
-      - name: Download exact upstream PR 2606 baseline
-        if: matrix.variant == 'baseline'
-        uses: actions/download-artifact@v8
-        with:
-          name: OpenShellSetup_4_4_203-pr-7f3bea2.exe
-          repository: Open-Shell/Open-Shell-Menu
-          run-id: 48409978258
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/issue2365/shared
-      - name: Run layout observation without assuming a specific toolbar host
-        shell: bash
-        env:
-          EXPECTED_ALIGNMENT: ${{ matrix.alignment }}
-          EXPECTED_MOVABLE: ${{ matrix.movable }}
-          EXPECTED_DARK: ${{ matrix.dark }}
-          EXPECTED_DPI: ${{ matrix.dpi }}
-          EXPECTED_PROFILE: ${{ matrix.profile }}
-          EXPECTED_OS: ${{ matrix.os }}
-          EXPECTED_VARIANT: ${{ matrix.variant }}
-          EXPECTED_NOINITIAL: ${{ matrix.noinitial }}
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-nativelifecycle" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - name: Record installer and source identity
+        shell: pwsh
         run: |
-          set -euo pipefail
-          ROOT="$RUNNER_TEMP/issue2365"
-          mapfile -t installers < <(find "$ROOT/shared" -type f -name 'OpenShellSetup*.exe')
-          test "${installers[0]:-}" != ""
-          test "${#installers[@]}" -eq 1
-          mv "${installers[0]}" "$ROOT/shared/setup.exe"
-          test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
-          actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
-          if [[ "$EXPECTED_VARIANT" == "combined" ]]; then
-            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "b3745170b662261f885eba1fab42a530cdea9175"
-            expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
-            test "$actual" = "$expected"
-          fi
-          printf '%s\n' "$EXPECTED_VARIANT" > "$ROOT/shared/variant.txt"
-          printf '%s\n' "$EXPECTED_NOINITIAL" > "$ROOT/shared/noinitial.txt"
-          printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
-          printf '%s\n' "$EXPECTED_ALIGNMENT" > "$ROOT/shared/alignment.txt"
-          printf '%s\n' "$EXPECTED_MOVABLE" > "$ROOT/shared/movable.txt"
-          printf '%s\n' "$EXPECTED_DARK" > "$ROOT/shared/dark.txt"
-          printf '%s\n' "$EXPECTED_DPI" > "$ROOT/shared/dpi.txt"
-          printf '%s\n' "$EXPECTED_PROFILE" > "$ROOT/shared/profile.txt"
-          printf '%s\n' "$EXPECTED_OS" > "$ROOT/shared/os.txt"
-          df -h "$ROOT"
-          free -h
-          download_verified() {
-            local url="$1" target="$2" algorithm="$3" digest="$4"
-            local attempt actual
-            for attempt in 1 2 3 4 5; do
-              rm -f "$target.part"
-              echo "Download attempt $attempt: $(basename "$target")"
-              if curl --fail --location --silent --show-error --connect-timeout 30 \
-                --max-time 1200 --speed-limit 1024 --speed-time 90 \
-                --output "$target.part" "$url"; then
-                actual="$("${algorithm}sum" "$target.part" | cut -d ' ' -f1)"
-                if [[ "$actual" == "$digest" ]]; then
-                  mv "$target.part" "$target"
-                  return 0
-                fi
-                echo "Checksum mismatch for $(basename "$target"): $actual" >&2
-              fi
-              rm -f "$target.part"
-              if (( attempt < 5 )); then sleep "$((attempt * 10))"; fi
-            done
-            echo "Unable to download verified $(basename "$target")" >&2
-            return 1
-          }
-          media=()
-          version=11
-          if [[ "$EXPECTED_OS" == "25H2" ]]; then
-            # Fixed Microsoft consumer ISO and SHA256 from dockur/windows src/define.sh.
-            download_verified 'https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_x64FRE_en-us.iso' "$ROOT/25h2.iso" sha256 d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32
-            media=(-v "$ROOT/25h2.iso:/custom.iso:ro")
-          elif [[ "$EXPECTED_OS" == "26H2" ]]; then
-            download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
-            media=(-v "$ROOT/26h2.iso:/custom.iso:ro")
-            version=11e
-          fi
-          image=dockurr/windows@sha256:16fd7c39a3e48bb946d29c59dc6015942e5b900a1fa5d7e5552053bfc48ee2ea
-          sudo docker pull "$image"
-          PASS="$(openssl rand -hex 16)"
-          sudo docker run -d --name issue2365-win11 \
-            --device=/dev/kvm --device=/dev/net/tun --cap-add NET_ADMIN \
-            -p 127.0.0.1:8006:8006 \
-            -e VERSION="$version" -e RAM_SIZE=7G -e CPU_CORES=4 -e DISK_SIZE=64G \
-            -e USERNAME=CIExplorer -e PASSWORD="$PASS" -e LOG=Y \
-            "${media[@]}" -v "$ROOT/storage:/storage" -v "$ROOT/oem:/oem" -v "$ROOT/shared:/shared" \
-            "$image"
-          for i in $(seq 1 400); do
-            if python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
-          import json,sys
-          try:
-            with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-            sys.exit(0 if r.get('Terminal') else 1)
-          except (OSError,ValueError): sys.exit(1)
-          PY
-            then break; fi
-            if (( i % 8 == 0 )); then
-              echo "GUEST_POLL=$i"
-              cat "$ROOT/shared/issue2365-upgrade.json" 2>/dev/null || true
-              ls -lah "$ROOT/shared"
-              df -h "$ROOT"
-              sudo docker stats --no-stream issue2365-win11 || true
-              sudo docker logs --tail 30 issue2365-win11 2>&1 || true
-              if test -f "$ROOT/shared/issue2365-report.json"; then
-                python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8-sig")).get("Stage"))' "$ROOT/shared/issue2365-report.json" || true
-              fi
-            fi
-            if ! sudo docker inspect -f '{{.State.Running}}' issue2365-win11 | grep -qx true; then
-              echo 'VM_STOPPED_BEFORE_TERMINAL_REPORT'
-              sudo docker inspect -f '{{json .State}}' issue2365-win11
-              sudo docker logs --tail 300 issue2365-win11 2>&1 || true
-              exit 3
-            fi
-            sleep 15
-          done
-          test -s "$ROOT/shared/issue2365-report.json" || { echo 'NO_GUEST_REPORT'; exit 4; }
-          python3 - "$ROOT/shared/issue2365-report.json" <<'PY'
-          import json,sys
-          with open(sys.argv[1],encoding='utf-8-sig') as f: r=json.load(f)
-          import os
-          print('STAGE',r.get('Stage'),'OS',r.get('OS'),'FAILURE',r.get('Failure'))
-          print('OBSERVATION_VARIANT',r.get('Variant'))
-          for sample in r.get('Snapshots',[]):
-              print('WINDOW_TREE',sample['Label'],sample['ExplorerPid'],sample['ClassicExplorerModules'],sample['ModuleError'])
-              print('BAND_WINDOWS',sample['BandWindows'])
-              print('NATIVE_REBAR_COUNTS',sample['Label'],sample['RebarCounts'])
-              print('NATIVE_REBAR_CHILDREN',sample['Label'],sample['RebarChildren'])
-              assert all(x['BandCount'] >= 0 for x in sample['RebarCounts']),sample['RebarCounts']
-              children={c['Handle']:c for c in sample['Children']}
-              for wrapper in sample['BandWindows']:
-                  chain=[]
-                  seen=set()
-                  current=wrapper
-                  while current and current['Handle'] not in seen:
-                      seen.add(current['Handle'])
-                      chain.append((current['Class'],current['Visible'],current['Right']-current['Left'],current['Bottom']-current['Top']))
-                      current=children.get(current['Parent'])
-                  print('BAND_ANCESTRY',r.get('Variant'),r.get('OS',{}).get('UBR'),sample['Label'],chain)
-                  print('BAND_DIRECT_CHILDREN',[c for c in sample['Children'] if c['Parent']==wrapper['Handle']])
-              print('NATIVE_TOOLBAR_FINGERPRINTS',sample['Label'],sample['NativeToolbarCandidates'])
-              print('TOOLBARS',sample['ConfirmedToolbars'])
-              print('ALTERNATE_LAYOUT',sample['AlternateLayout'])
-              print('HOSTS',[c for c in sample['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow','toolbarwindow','TravelBand'))])
-          assert r.get('Terminal') is True and r.get('Stage')=='LAYOUT_OBSERVATION_COMPLETE',r.get('Failure')
-          assert r['OS']['Build']==26200 and r['OS']['UBR']==6584 and r['OS']['DisplayVersion']=='25H2',r['OS']
-          assert r['Variant']==os.environ['EXPECTED_VARIANT'],r['Variant']
-          assert r['NoInitialToolbar']==bool(int(os.environ['EXPECTED_NOINITIAL'])),r['NoInitialToolbar']
-          print('AUTO_ACTIVATION_OPT_OUT',r['NoInitialToolbar'])
-          assert r['SessionDPI']==int(os.environ['EXPECTED_DPI'])
-          assert r['RegisteredBand'] and r['RegisteredBHO']
-          assert len(r['Snapshots'])==4 and len(r['Calls'])==2
-          from pathlib import Path
-          assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
-          print('NATIVE_TRACE',r.get('Trace',[]))
-          print('DPI_RESUME',r.get('DpiResumeMarkerPresent'),r.get('DpiResumeTask'),r.get('SessionDPI'))
-          for observation in r.get('DelayedLayoutObservations',[]):
-              sample=observation['Snapshot']
-              print('DELAYED_LAYOUT',observation['Folder'],observation['WaitSeconds'],sample['BandWindows'],sample['ConfirmedToolbars'],sample['AlternateLayout'])
-          toggles=r['NativeToggleObservations']
-          assert [x['Show'] for x in toggles]==[False,True,False,True],toggles
-          for toggle in toggles:
-              s=toggle['Snapshot']
-              assert s['ExplorerPid'] and s['ClassicExplorerModules'],s
-              assert all(x['BandCount']>=0 for x in s['RebarCounts']),s['RebarCounts']
-              print('NATIVE_TOGGLE_FINGERPRINTS',toggle['Show'],s['NativeToolbarCandidates'])
-              print('NATIVE_TOGGLE_OBSERVED',r['Variant'],toggle['Show'],toggle['Succeeded'],toggle.get('HResult'),toggle['WrapperCount'],toggle['VisibleCount'],s['BandWindows'],s['RebarCounts'],s['ConfirmedToolbars'])
-          print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
-          print('NOTE: successful job means observation collected, not that toolbar functionality passed')
-          PY
-      - name: Collect evidence-${{ matrix.noinitial }}
-        if: always()
-        shell: bash
-        run: |
-          ROOT="$RUNNER_TEMP/issue2365"
-          mkdir -p "$ROOT/evidence"
-          if sudo docker inspect issue2365-win11 >/dev/null 2>&1; then
-            sudo docker inspect -f '{{json .State}}' issue2365-win11 > "$ROOT/evidence/container-state.json" 2>&1 || true
-            sudo docker logs issue2365-win11 > "$ROOT/evidence/vm.log" 2>&1 || true
-            sudo docker exec issue2365-win11 sh -c 'tail -100 /var/log/samba/log.smbd' > "$ROOT/evidence/samba.log" 2>&1 || true
-            sudo docker rm -f issue2365-win11 >/dev/null 2>&1 || true
-          fi
-          cp "$ROOT/shared/"*.json "$ROOT/evidence/" 2>/dev/null || true
-          cp "$ROOT/shared/"*.log "$ROOT/evidence/" 2>/dev/null || true
-          df -h "$ROOT" > "$ROOT/evidence/disk.txt"
-          sudo dmesg | tail -100 > "$ROOT/evidence/kernel-tail.txt" || true
+          $ErrorActionPreference='Stop'
+          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
+          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
+          $dir=$installers[0].Directory.FullName
+          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
+          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
       - uses: actions/upload-artifact@v7
-        if: always()
         with:
-          name: native-visibility-${{ matrix.variant }}-${{ matrix.profile }}-${{ matrix.dpi }}-${{ matrix.noinitial }}-evidence
-          path: ${{ runner.temp }}/issue2365/evidence
+          name: native-lifecycle-setup
+          path: |
+            Src/Setup/Final/OpenShellSetup*.exe
+            Src/Setup/Final/installer.sha256
+            Src/Setup/Final/source.sha
+          if-no-files-found: error
           retention-days: 7
-          if-no-files-found: warn
   candidate-win11:
+    needs: build-candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -406,21 +149,9 @@ jobs:
           cp .github/tests/alternate-toolbar-drag-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
           export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
-      - name: Verify identical source and pinned candidate artifact
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          expected=266ca335f7650166e1c4147a25e098767c140513
-          git diff --exit-code "$expected" HEAD -- Src/
-          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16635209016 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:09defd65c08bdaaa54bf37f98cd563be24a10ed2e8c79b4d0b12e7eb44359e3e false"
       - uses: actions/download-artifact@v8
         with:
-          name: native-visibility-setup
-          repository: YellowNest/Open-Shell-Menu
-          run-id: 49019319698
-          github-token: ${{ github.token }}
+          name: native-lifecycle-setup
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run layout observation without assuming a specific toolbar host
         shell: bash
@@ -443,7 +174,7 @@ jobs:
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
           if [[ "$EXPECTED_VARIANT" == "candidate" ]]; then
-            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "266ca335f7650166e1c4147a25e098767c140513"
+            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$GITHUB_SHA"
             expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
             test "$actual" = "$expected"
           fi
@@ -554,6 +285,7 @@ jobs:
                   print('BAND_ANCESTRY',r.get('Variant'),r.get('OS',{}).get('UBR'),sample['Label'],chain)
                   print('BAND_DIRECT_CHILDREN',[c for c in sample['Children'] if c['Parent']==wrapper['Handle']])
               print('NATIVE_TOOLBAR_FINGERPRINTS',sample['Label'],sample['NativeToolbarCandidates'])
+              print('NATIVE_OWNERSHIP',sample['Label'],sample['NativeOwnedToolbars'])
               print('TOOLBARS',sample['ConfirmedToolbars'])
               print('ALTERNATE_LAYOUT',sample['AlternateLayout'])
               print('HOSTS',[c for c in sample['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow','toolbarwindow','TravelBand'))])
@@ -583,9 +315,18 @@ jobs:
               assert s['ExplorerPid'] and s['ClassicExplorerModules'],s
               assert all(x['BandCount']>=0 for x in s['RebarCounts']),s['RebarCounts']
               print('NATIVE_TOGGLE_FINGERPRINTS',toggle['Show'],s['NativeToolbarCandidates'])
+              print('NATIVE_TOGGLE_OWNERSHIP',toggle['Show'],s['NativeOwnedToolbars'])
               print('NATIVE_TOGGLE_OBSERVED',r['Variant'],toggle['Show'],toggle['Succeeded'],toggle.get('HResult'),toggle['WrapperCount'],toggle['VisibleCount'],s['BandWindows'],s['RebarCounts'],s['ConfirmedToolbars'])
           print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
-          print('NOTE: successful job means observation collected, not that toolbar functionality passed')
+          if os.environ['EXPECTED_OS']=='25H2':
+              assert all(x['NativeVisibleCount']==1 for x in r['LayoutObservations']),r['LayoutObservations']
+              if r['NoInitialToolbar']:
+                  before=[s for s in r['Snapshots'] if 'before explicit' in s['Label']]
+                  assert all(not any(t['Visible'] and t['Right']>t['Left'] and t['Bottom']>t['Top'] for t in s['NativeOwnedToolbars']) for s in before[:1]),before
+              assert [x['NativeVisibleCount'] for x in toggles]==[0,1,0,1],toggles
+          nav=r['NavigationTests']
+          assert len(nav)==2 and all(x['Passed'] and x['InputMode']=='MOUSE' and x['After']=='C:\\' for x in nav),nav
+          print('NATIVE_LIFECYCLE_FUNCTIONAL_PASS',r['OS'],nav)
           PY
       - name: Collect evidence-${{ matrix.noinitial }}
         if: always()

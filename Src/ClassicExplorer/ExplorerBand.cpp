@@ -2161,6 +2161,10 @@ CExplorerBand::CExplorerBand( void )
 	m_bSubclassRebar=GetWinVersion()>=WIN_VER_WIN7;
 	m_bSubclassedRebar=false;
 	m_bSynchronizingNativeVisibility=false;
+	m_NativeShowRequested=false;
+	m_NativeVisibilityTicks=0;
+	m_NativeVisibilityToolbar=NULL;
+	m_RebarWindow=m_RebarParent=NULL;
 	m_TopWindow=NULL;
 }
 
@@ -2256,9 +2260,8 @@ STDMETHODIMP CExplorerBand::GetBandInfo( DWORD dwBandID, DWORD dwViewMode, DESKB
 	if (!m_bSubclassedRebar)
 	{
 		HWND rebar=GetParent(m_BandWindow.GetToolbar());
-		wchar_t className[256];
-		GetClassName(rebar,className,_countof(className));
-		if (_wcsicmp(className,REBARCLASSNAME)==0)
+		wchar_t className[256]={};
+		if (GetClassName(rebar,className,_countof(className)) && _wcsicmp(className,REBARCLASSNAME)==0)
 		{
 			if (m_bSubclassRebar)
 			{
@@ -2271,17 +2274,21 @@ STDMETHODIMP CExplorerBand::GetBandInfo( DWORD dwBandID, DWORD dwViewMode, DESKB
 						m_bBandNewLine=NewLine!=0;
 				}
 
-				SetWindowSubclass(rebar,RebarSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.GetToolbar());
+				if (SetWindowSubclass(rebar,RebarSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.GetToolbar()))
+					m_RebarWindow=rebar;
 			}
-			SetWindowSubclass(GetParent(rebar),ParentSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.m_hWnd);
-			m_bSubclassedRebar=true;
+			HWND parent=GetParent(rebar);
+			if (SetWindowSubclass(parent,ParentSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.m_hWnd))
+				m_RebarParent=parent;
+			m_bSubclassedRebar=(m_RebarWindow!=NULL || m_RebarParent!=NULL);
 		}
 	}
-	RECT rc;
-	SendMessage(m_BandWindow.GetToolbar(),TB_GETITEMRECT,0,(LPARAM)&rc);
+	RECT rc={};
+	HWND toolbar=m_BandWindow.GetToolbar();
+	int count=IsWindow(toolbar)?(int)SendMessage(toolbar,TB_BUTTONCOUNT,0,0):0;
+	if (count<=0 || !SendMessage(toolbar,TB_GETITEMRECT,0,(LPARAM)&rc)) return E_FAIL;
 	int minSize=rc.right;
-	int count=(int)SendMessage(m_BandWindow.GetToolbar(),TB_BUTTONCOUNT,0,0);
-	SendMessage(m_BandWindow.GetToolbar(),TB_GETITEMRECT,count-1,(LPARAM)&rc);
+	if (!SendMessage(toolbar,TB_GETITEMRECT,count-1,(LPARAM)&rc)) return E_FAIL;
 	bool bChevron=GetSettingBool(L"ResizeableToolbar");
 
 	if (pdbi)
@@ -2375,6 +2382,12 @@ static bool Is25H2TabRebar( HWND rebar, HWND top )
 
 STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 {
+	if (!fShow && m_NativeVisibilityToolbar)
+	{
+		m_NativeShowRequested=false;
+		KillTimer(m_NativeVisibilityToolbar,(UINT_PTR)this);
+		SetProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)5);
+	}
 	if (m_bSubclassRebar && m_bSubclassedRebar)
 	{
 		// on Windows 7 get the current RBBS_BREAK state and save it in the registry to be restored later
@@ -2404,31 +2417,112 @@ STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 	}
 	else
 		ShowWindow(m_BandWindow.GetToolbar(),fShow?SW_SHOW:SW_HIDE);
-	// A tab-hosted rebar may retain RBBS_HIDDEN even when its child receives
-	// ShowDW(TRUE). Reconcile only the exact toolbar registered in that rebar.
-	if (fShow && !m_bSynchronizingNativeVisibility)
+	// The native container may insert the toolbar after ShowDW returns.
+	// Retry only a bounded explicit show request, never a hidden or detached band.
+	if (fShow && m_NativeVisibilityToolbar && !m_bSynchronizingNativeVisibility)
 	{
-		HWND toolbar=m_BandWindow.GetToolbar();
-		HWND rebar=GetParent(toolbar);
-		if (IsWindow(toolbar) && Is25H2TabRebar(rebar,m_TopWindow))
-		{
-			int count=(int)SendMessage(rebar,RB_GETBANDCOUNT,0,0);
-			for (int i=0;i<count;i++)
-			{
-				REBARBANDINFO info={sizeof(info),RBBIM_STYLE|RBBIM_CHILD};
-				if (!SendMessage(rebar,RB_GETBANDINFO,i,(LPARAM)&info) || info.hwndChild!=toolbar)
-					continue;
-				if (info.fStyle&RBBS_HIDDEN)
-				{
-					m_bSynchronizingNativeVisibility=true;
-					SendMessage(rebar,RB_SHOWBAND,i,TRUE);
-					m_bSynchronizingNativeVisibility=false;
-				}
-				break;
-			}
-		}
+		m_NativeShowRequested=true;
+		m_NativeVisibilityTicks=0;
+		SetProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)2);
+		if (!ReconcileNativeVisibility() && m_NativeShowRequested && IsWindow(m_NativeVisibilityToolbar))
+			SetTimer(m_NativeVisibilityToolbar,(UINT_PTR)this,250,NULL);
 	}
 	return S_OK;
+}
+
+// The marker identifies this exact native toolbar after Explorer reparents it.
+// It is research-only evidence, not a pointer or a substitute for hit testing.
+static bool IsNativeVisibilityResearchBuild( void )
+{
+	typedef LONG (WINAPI *GetVersionProc)(OSVERSIONINFOW *);
+	GetVersionProc getVersion=(GetVersionProc)GetProcAddress(GetModuleHandle(L"ntdll.dll"),"RtlGetVersion");
+	OSVERSIONINFOW version={sizeof(version)};
+	return getVersion && getVersion(&version)==0 && version.dwBuildNumber==26200;
+}
+
+bool CExplorerBand::ReconcileNativeVisibility( void )
+{
+	HWND toolbar=m_NativeVisibilityToolbar;
+	if (!m_NativeShowRequested || m_bSynchronizingNativeVisibility ||
+		!IsWindow(toolbar) || toolbar!=m_BandWindow.GetToolbar())
+		return false;
+	HWND rebar=GetParent(toolbar);
+	if (!Is25H2TabRebar(rebar,m_TopWindow)) return false;
+	int count=(int)SendMessage(rebar,RB_GETBANDCOUNT,0,0);
+	for (int i=0;i<count;i++)
+	{
+		REBARBANDINFO info={sizeof(info),RBBIM_STYLE|RBBIM_CHILD};
+		if (!SendMessage(rebar,RB_GETBANDINFO,i,(LPARAM)&info) || info.hwndChild!=toolbar)
+			continue;
+		if (info.fStyle&RBBS_HIDDEN)
+		{
+			m_bSynchronizingNativeVisibility=true;
+			BOOL shown=(BOOL)SendMessage(rebar,RB_SHOWBAND,i,TRUE);
+			m_bSynchronizingNativeVisibility=false;
+			if (!m_NativeShowRequested || !IsWindow(toolbar) || toolbar!=m_NativeVisibilityToolbar)
+				return false;
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)(INT_PTR)(shown?4:7));
+			if (!shown) return false;
+		}
+		else
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)3);
+		RECT rc={};
+		return IsWindowVisible(toolbar) && GetWindowRect(toolbar,&rc) && rc.right>rc.left && rc.bottom>rc.top;
+	}
+	return false;
+}
+
+LRESULT CALLBACK CExplorerBand::NativeVisibilityProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
+{
+	CExplorerBand *band=(CExplorerBand*)uIdSubclass;
+	if (uMsg==WM_TIMER && wParam==uIdSubclass)
+	{
+		if (!band->m_NativeShowRequested || hWnd!=band->m_NativeVisibilityToolbar || band->ReconcileNativeVisibility())
+			KillTimer(hWnd,uIdSubclass);
+		else if (++band->m_NativeVisibilityTicks>=8)
+		{
+			KillTimer(hWnd,uIdSubclass);
+			if (IsWindow(hWnd) && band->m_NativeShowRequested)
+				SetProp(hWnd,L"OpenShell.NativeBand25H2.State",(HANDLE)6);
+		}
+		return 0;
+	}
+	if (uMsg==WM_NCDESTROY)
+	{
+		KillTimer(hWnd,uIdSubclass);
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2");
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.State");
+		RemoveWindowSubclass(hWnd,NativeVisibilityProc,uIdSubclass);
+		if (band->m_NativeVisibilityToolbar==hWnd)
+		{
+			band->m_NativeVisibilityToolbar=NULL;
+			band->m_NativeShowRequested=false;
+		}
+	}
+	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
+}
+
+void CExplorerBand::StopNativeVisibilityProbe( void )
+{
+	HWND toolbar=m_NativeVisibilityToolbar;
+	m_NativeVisibilityToolbar=NULL;
+	m_NativeShowRequested=false;
+	m_NativeVisibilityTicks=0;
+	if (IsWindow(toolbar))
+	{
+		KillTimer(toolbar,(UINT_PTR)this);
+		RemoveWindowSubclass(toolbar,NativeVisibilityProc,(UINT_PTR)this);
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2");
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.State");
+	}
+}
+
+void CExplorerBand::DetachRebarSubclasses( void )
+{
+	if (IsWindow(m_RebarWindow)) RemoveWindowSubclass(m_RebarWindow,RebarSubclassProc,(UINT_PTR)this);
+	if (IsWindow(m_RebarParent)) RemoveWindowSubclass(m_RebarParent,ParentSubclassProc,(UINT_PTR)this);
+	m_RebarWindow=m_RebarParent=NULL;
+	m_bSubclassedRebar=false;
 }
 
 // IObjectWithSite
@@ -2436,17 +2530,12 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 {
 	IObjectWithSiteImpl<CExplorerBand>::SetSite(pUnkSite);
 
+	// Detach callbacks while their handles and owning object are still valid.
+	StopNativeVisibilityProbe();
+	DetachRebarSubclasses();
 	if (m_BandWindow.IsWindow())
 		m_BandWindow.DestroyWindow();
 	m_BandWindow.Clear();
-	if (m_bSubclassedRebar)
-	{
-		HWND hwnd=GetParent(m_BandWindow.GetToolbar());
-		if (m_bSubclassRebar)
-			RemoveWindowSubclass(hwnd,RebarSubclassProc,(UINT_PTR)this);
-		RemoveWindowSubclass(GetParent(hwnd),ParentSubclassProc,(UINT_PTR)this);
-	}
-	m_bSubclassedRebar=false;
 	m_bHandleSetInfo=true;
 
 	if (m_pWebBrowser && m_dwEventCookie!=0xFEFEFEFE)
@@ -2479,6 +2568,15 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 		m_BandWindow.Create(hWndParent,NULL,NULL,WS_CHILD);
 		if (!m_BandWindow.IsWindow())
 			return E_FAIL;
+
+		HWND toolbar=m_BandWindow.GetToolbar();
+		if (IsNativeVisibilityResearchBuild() && IsWindow(toolbar) &&
+			SetWindowSubclass(toolbar,NativeVisibilityProc,(UINT_PTR)this,0))
+		{
+			m_NativeVisibilityToolbar=toolbar;
+			SetProp(toolbar,L"OpenShell.NativeBand25H2",(HANDLE)1);
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)1);
+		}
 
 		CComQIPtr<IServiceProvider> pProvider=pUnkSite;
 
