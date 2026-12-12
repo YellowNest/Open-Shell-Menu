@@ -77,7 +77,10 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     $rebarCounts=@(foreach($hostEntry in $list | Where-Object {$_.Class -eq 'ReBarWindow32'}){
         @{Handle=$hostEntry.Handle;BandCount=[BandProbe]::ReadRebarCount([IntPtr][long]$hostEntry.Handle)}
     })
-    $snapshot=@{RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $rebarChildren=@(foreach($hostEntry in $list | Where-Object {$_.Class -eq 'ReBarWindow32'}){
+        @{Handle=$hostEntry.Handle;Children=@($list|Where-Object {$_.Parent -eq $hostEntry.Handle})}
+    })
+    $snapshot=@{RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
