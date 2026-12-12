@@ -74,7 +74,10 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
         $separate=($null -ne $view -and $toolbar.Bottom -le $view.Top -and $view.Right -gt $view.Left -and $view.Bottom -gt $view.Top)
         $layout+=@{Toolbar=$toolbar;Host=$hostWindow;View=$view;FitsHost=$fits;SeparateFromContent=$separate}
     }
-    $snapshot=@{AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    $rebarCounts=@(foreach($hostEntry in $list | Where-Object {$_.Class -eq 'ReBarWindow32'}){
+        @{Handle=$hostEntry.Handle;BandCount=[BandProbe]::ReadRebarCount([IntPtr][long]$hostEntry.Handle)}
+    })
+    $snapshot=@{RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
@@ -848,6 +851,11 @@ public static class BandProbe {
     }
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
     [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeout(IntPtr hwnd,uint msg,UIntPtr wp,IntPtr lp,uint flags,uint timeout,out UIntPtr result);
+    public static long ReadRebarCount(IntPtr hwnd) {
+        UIntPtr result;
+        if(SendMessageTimeout(hwnd,0x40C,UIntPtr.Zero,IntPtr.Zero,2,2000,out result)==IntPtr.Zero) return -1;
+        return (long)result.ToUInt64();
+    }
     [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr OpenProcess(uint access,bool inherit,uint pid);
     [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr VirtualAllocEx(IntPtr process,IntPtr address,UIntPtr size,uint allocation,uint protect);
     [DllImport("kernel32.dll",SetLastError=true)] static extern bool VirtualFreeEx(IntPtr process,IntPtr address,UIntPtr size,uint freeType);
@@ -1083,6 +1091,7 @@ public static class BandProbe {
             }
         }
     }
+    $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
