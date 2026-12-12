@@ -93,7 +93,9 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     }
     $owned=@(foreach($child in $list|Where-Object {$_.Class -eq 'ToolbarWindow32'}){
         $hwnd=[IntPtr][long]$child.Handle
-        if([BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2').ToInt64() -eq 1){
+        $ownership=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2').ToInt64()
+        if($ownership -in @(1,2)){
+            $child.NativeOwnership=$ownership
             $child.NativeState=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.State').ToInt64()
             $chain=@()
             $ancestor=$hwnd
@@ -1125,7 +1127,9 @@ public static class BandProbe {
         $independent=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
         if(-not $state.Contains('LayoutObservations')){$state.LayoutObservations=@()}
         $nativeVisible=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
-        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;NativeVisibleCount=$nativeVisible.Count;NativeOwnedToolbars=$sample.NativeOwnedToolbars;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
+        $fallbacks=@($nativeVisible|Where-Object {$_.NativeOwnership -eq 2})
+        $validFallbacks=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent -and $fallbacks.Handle -contains $_.Toolbar.Handle})
+        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;NativeVisibleCount=$nativeVisible.Count;FallbackCount=$fallbacks.Count;ValidFallbackCount=$validFallbacks.Count;NativeOwnedToolbars=$sample.NativeOwnedToolbars;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
         Publish 'LAYOUT_OBSERVATION_RECORDED'
         # Preserve the original four observations. Capture a separate, bounded
         # series only when the initial independent toolbar is absent.

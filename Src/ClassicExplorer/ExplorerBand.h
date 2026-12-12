@@ -243,6 +243,11 @@ protected:
 	bool m_NativeShowRequested;
 	int m_NativeVisibilityTicks;
 	HWND m_NativeVisibilityToolbar;
+	CBandWindow *m_NativeFallback=NULL;
+	HWND m_NativeFallbackHost=NULL, m_NativeFallbackView=NULL;
+	RECT m_NativeFallbackOriginal={}, m_NativeFallbackReserved={};
+	bool LayoutNativeFallback( void );
+	void ClearNativeFallback( void );
 	HWND m_RebarWindow, m_RebarParent;
 	void StopNativeVisibilityProbe( void );
 	void DetachRebarSubclasses( void );
