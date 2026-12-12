@@ -1006,6 +1006,8 @@ public static class BandProbe {
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
     $testItems=[string[]]@('Items=UpItem,BackItem,ForwardItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3','BackItem.Command=back','BackItem.Icon=,2','BackItem.IconDisabled=,3','ForwardItem.Command=forward','ForwardItem.Icon=,2','ForwardItem.IconDisabled=,3')
     $state.Variant=(Get-Content ($source+'variant.txt') -TotalCount 1).Trim()
+    $state.NoInitialToolbar=([int](Get-Content ($source+'noinitial.txt') -TotalCount 1).Trim() -eq 1)
+    New-ItemProperty -Path $settings -Name NoInitialToolbar -PropertyType DWord -Value ([int]$state.NoInitialToolbar) -Force|Out-Null
     $state.ToolbarProfile=(Get-Content ($source+'profile.txt') -TotalCount 1).Trim()
     $state.ExpectedButtonCount=3
     $testItems=@($testItems)

@@ -1,4 +1,4 @@
-name: Observe native ShowBrowserBar hide and show lifecycle on fixed 25H2
+name: Compare automatic activation opt-out with explicit native toolbar visibility on 25H2
 
 permissions:
   contents: read
@@ -26,59 +26,67 @@ jobs:
           - variant: baseline
             os: 25H2
             profile: mixed
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
-          - variant: baseline
-            os: 25H2
-            profile: labels
             alignment: 0
             movable: 1
             dark: 0
             dpi: 96
+            noinitial: 0
           - variant: baseline
             os: 25H2
-            profile: dropdown
-            alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 120
-          - variant: baseline
-            os: 25H2
-            profile: separator
+            profile: mixed
             alignment: 0
-            movable: 0
+            movable: 1
             dark: 0
-            dpi: 144
+            dpi: 96
+            noinitial: 1
           - variant: combined
             os: 25H2
             profile: mixed
-            alignment: 1
+            alignment: 0
             movable: 1
-            dark: 1
+            dark: 0
             dpi: 96
+            noinitial: 0
+          - variant: combined
+            os: 25H2
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 96
+            noinitial: 1
+          - variant: baseline
+            os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 144
+            noinitial: 0
+          - variant: baseline
+            os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 144
+            noinitial: 1
           - variant: combined
             os: 25H2
             profile: labels
             alignment: 0
             movable: 1
             dark: 0
-            dpi: 96
+            dpi: 144
+            noinitial: 0
           - variant: combined
             os: 25H2
-            profile: dropdown
-            alignment: 1
-            movable: 0
-            dark: 1
-            dpi: 120
-          - variant: combined
-            os: 25H2
-            profile: separator
+            profile: labels
             alignment: 0
-            movable: 0
+            movable: 1
             dark: 0
             dpi: 144
+            noinitial: 1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -130,6 +138,7 @@ jobs:
           EXPECTED_PROFILE: ${{ matrix.profile }}
           EXPECTED_OS: ${{ matrix.os }}
           EXPECTED_VARIANT: ${{ matrix.variant }}
+          EXPECTED_NOINITIAL: ${{ matrix.noinitial }}
         run: |
           set -euo pipefail
           ROOT="$RUNNER_TEMP/issue2365"
@@ -145,6 +154,7 @@ jobs:
             test "$actual" = "$expected"
           fi
           printf '%s\n' "$EXPECTED_VARIANT" > "$ROOT/shared/variant.txt"
+          printf '%s\n' "$EXPECTED_NOINITIAL" > "$ROOT/shared/noinitial.txt"
           printf '%s\n' "$actual" > "$ROOT/shared/installer.sha256"
           printf '%s\n' "$EXPECTED_ALIGNMENT" > "$ROOT/shared/alignment.txt"
           printf '%s\n' "$EXPECTED_MOVABLE" > "$ROOT/shared/movable.txt"
@@ -255,6 +265,8 @@ jobs:
           assert r.get('Terminal') is True and r.get('Stage')=='LAYOUT_OBSERVATION_COMPLETE',r.get('Failure')
           assert r['OS']['Build']==26200 and r['OS']['UBR']==6584 and r['OS']['DisplayVersion']=='25H2',r['OS']
           assert r['Variant']==os.environ['EXPECTED_VARIANT'],r['Variant']
+          assert r['NoInitialToolbar']==bool(int(os.environ['EXPECTED_NOINITIAL'])),r['NoInitialToolbar']
+          print('AUTO_ACTIVATION_OPT_OUT',r['NoInitialToolbar'])
           assert r['SessionDPI']==int(os.environ['EXPECTED_DPI'])
           assert r['RegisteredBand'] and r['RegisteredBHO']
           assert len(r['Snapshots'])==4 and len(r['Calls'])==2
@@ -275,7 +287,7 @@ jobs:
           print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
           print('NOTE: successful job means observation collected, not that toolbar functionality passed')
           PY
-      - name: Collect evidence
+      - name: Collect evidence-${{ matrix.noinitial }}
         if: always()
         shell: bash
         run: |
