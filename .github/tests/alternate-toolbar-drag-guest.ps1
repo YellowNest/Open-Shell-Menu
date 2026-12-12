@@ -1172,6 +1172,71 @@ public static class BandProbe {
         $state.NativeToggleObservations+=@($result)
         Publish 'NATIVE_TOGGLE_OBSERVED'
     }
+    # Keep one test window throughout the resize / show / hide sequence.
+    # Record the content geometry with the toolbar hidden at each window size.
+    $state.ReservedRowCycles=@()
+    $top=[IntPtr][long]$toggleWindow.HWND
+    ActivateTestExplorer $top
+    foreach($mode in @('RESTORED','MAXIMIZED','RESTORED')){
+        $command=if($mode -eq 'MAXIMIZED'){3}else{9}
+        [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$false,$null)
+        Start-Sleep -Seconds 3
+        [void][BandProbe]::ShowWindow($top,$command)
+        Start-Sleep -Seconds 3
+        Snapshot $toggleWindow ('CYCLE BASELINE '+$mode) $true
+        $baseline=$state.ResizeSnapshots[-1]
+        $host=@($baseline.Children|Where-Object {$_.Class -eq 'ShellTabWindowClass' -and $_.Visible})
+        $record=[ordered]@{Mode=$mode;Zoomed=[BandProbe]::IsZoomed($top);Passed=$false;Borrowed=$false}
+        try{
+            Require ($host.Count -eq 1) 'Expected one active tab host'
+            $view=@($baseline.Children|Where-Object {$_.Class -eq 'DUIViewWndClassName' -and $_.Parent -eq $host[0].Handle -and $_.Visible})
+            Require ($view.Count -eq 1) 'Expected one direct content view'
+            $record.Baseline=$view[0]
+            Require (@($baseline.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count -eq 0) 'Toolbar visible before explicit show'
+            [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
+            Start-Sleep -Seconds 5
+            Snapshot $toggleWindow ('CYCLE SHOW '+$mode) $true
+            $shown=$state.ResizeSnapshots[-1]
+            $owned=@($shown.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+            $record.Owned=$owned
+            Require ($owned.Count -eq 1) 'Expected exactly one visible owned toolbar'
+            $record.Borrowed=($owned[0].NativeOwnership -eq 2 -and $owned[0].ReservationMode -eq 1)
+            $shownView=@($shown.Children|Where-Object {$_.Handle -eq $view[0].Handle -and $_.Visible})
+            Require ($shownView.Count -eq 1) 'Content view changed during show'
+            $record.ShownView=$shownView[0]
+            Require ($shownView[0].Top -ge $owned[0].Bottom -and $shownView[0].Bottom -eq $view[0].Bottom) 'Toolbar overlaps content or changes bottom edge'
+            if($owned[0].NativeOwnership -eq 2){
+                $layout=@($shown.AlternateLayout|Where-Object {$_.Toolbar.Handle -eq $owned[0].Handle -and $_.FitsHost -and $_.SeparateFromContent})
+                Require ($layout.Count -eq 1) 'Fallback geometry invalid'
+                Require ($owned[0].ReservationMode -in @(1,2)) 'Reservation ownership missing'
+                if($record.Borrowed){
+                    $delta=$shownView[0].Top-$view[0].Top
+                    $record.RowHeight=$owned[0].Bottom-$owned[0].Top
+                    Require ($delta -ge $record.RowHeight -and $delta -le $record.RowHeight+8) 'Borrowed row displaced content more than one toolbar height'
+                }
+            }
+            [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$false,$null)
+            Start-Sleep -Seconds 5
+            Snapshot $toggleWindow ('CYCLE HIDE '+$mode) $true
+            $hidden=$state.ResizeSnapshots[-1]
+            $record.HiddenOwned=@($hidden.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+            Require ($record.HiddenOwned.Count -eq 0) 'Owned toolbar survived hide'
+            $hiddenView=@($hidden.Children|Where-Object {$_.Handle -eq $view[0].Handle -and $_.Visible})
+            Require ($hiddenView.Count -eq 1) 'Content view changed during hide'
+            $record.HiddenView=$hiddenView[0]
+            Require ($hiddenView[0].Top -eq $view[0].Top -and $hiddenView[0].Bottom -eq $view[0].Bottom -and $hiddenView[0].Left -eq $view[0].Left -and $hiddenView[0].Right -eq $view[0].Right) 'Content rectangle not restored'
+            $record.Passed=$true
+        }catch{$record.Error=$_.Exception.Message}
+        $state.ReservedRowCycles+=@($record)
+        Publish 'RESERVED_ROW_CYCLE_RECORDED'
+    }
+    [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
+    Start-Sleep -Seconds 5
+    Snapshot $toggleWindow 'AFTER RESERVED ROW CYCLES'
+    TestUpButton $toggleWindow 'C:\Windows'
+    $state.PostCycleNavigation=$state.NavigationTests[-1]
+    $state.NavigationTests=@($state.NavigationTests[0..($state.NavigationTests.Count-2)])
+    $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
     $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{
