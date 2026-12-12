@@ -1094,6 +1094,29 @@ public static class BandProbe {
             }
         }
     }
+    # Explicitly exercise the public native toolbar show/hide lifecycle in one
+    # fresh folder. Keep the four baseline observations separate.
+    $state.NativeToggleObservations=@()
+    $toggleWindow=WaitFolder $shell 'C:\Windows'
+    foreach($show in @($false,$true,$false,$true)){
+        $result=[ordered]@{Show=$show;Succeeded=$false}
+        try{
+            [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$show,$null)
+            $result.Succeeded=$true
+        }catch{
+            $result.Error=$_.Exception.Message
+            $result.HResult=('{0:X8}' -f $_.Exception.HResult)
+        }
+        Start-Sleep -Seconds 5
+        Snapshot $toggleWindow ('NATIVE TOGGLE '+$show)
+        $sample=$state.Snapshots[-1]
+        $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
+        $result.Snapshot=$sample
+        $result.VisibleCount=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
+        $result.WrapperCount=@($sample.BandWindows).Count
+        $state.NativeToggleObservations+=@($result)
+        Publish 'NATIVE_TOGGLE_OBSERVED'
+    }
     $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{

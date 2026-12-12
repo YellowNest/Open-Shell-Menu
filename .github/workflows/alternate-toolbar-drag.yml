@@ -1,4 +1,4 @@
-name: Isolate fixed 25H2 native band visibility across toolbar profiles
+name: Observe native ShowBrowserBar hide and show lifecycle on fixed 25H2
 
 permissions:
   contents: read
@@ -32,18 +32,18 @@ jobs:
             dpi: 96
           - variant: baseline
             os: 25H2
-            profile: mixed
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - variant: baseline
-            os: 25H2
             profile: labels
             alignment: 0
             movable: 1
+            dark: 0
+            dpi: 96
+          - variant: baseline
+            os: 25H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
             dark: 1
-            dpi: 192
+            dpi: 120
           - variant: baseline
             os: 25H2
             profile: separator
@@ -60,18 +60,18 @@ jobs:
             dpi: 96
           - variant: combined
             os: 25H2
-            profile: mixed
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - variant: combined
-            os: 25H2
             profile: labels
             alignment: 0
             movable: 1
+            dark: 0
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: dropdown
+            alignment: 1
+            movable: 0
             dark: 1
-            dpi: 192
+            dpi: 120
           - variant: combined
             os: 25H2
             profile: separator
@@ -265,6 +265,13 @@ jobs:
           for observation in r.get('DelayedLayoutObservations',[]):
               sample=observation['Snapshot']
               print('DELAYED_LAYOUT',observation['Folder'],observation['WaitSeconds'],sample['BandWindows'],sample['ConfirmedToolbars'],sample['AlternateLayout'])
+          toggles=r['NativeToggleObservations']
+          assert [x['Show'] for x in toggles]==[False,True,False,True],toggles
+          for toggle in toggles:
+              s=toggle['Snapshot']
+              assert s['ExplorerPid'] and s['ClassicExplorerModules'],s
+              assert all(x['BandCount']>=0 for x in s['RebarCounts']),s['RebarCounts']
+              print('NATIVE_TOGGLE_OBSERVED',r['Variant'],toggle['Show'],toggle['Succeeded'],toggle.get('HResult'),toggle['WrapperCount'],toggle['VisibleCount'],s['BandWindows'],s['RebarCounts'],s['ConfirmedToolbars'])
           print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
           print('NOTE: successful job means observation collected, not that toolbar functionality passed')
           PY
