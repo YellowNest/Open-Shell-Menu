@@ -1141,7 +1141,13 @@ public static class BandProbe {
     if($state.Movable){TestPositionAfterExplorerRestart}
     $state.ForcedCaptionProbe=@{Passed=$false}
     try {
-        ActivateTestExplorer ([IntPtr][long]$window.HWND) $true
+        $probeShell=New-Object -ComObject Shell.Application
+        $probeWindow=WaitFolder $probeShell 'C:\Windows'
+        $probeTop=[IntPtr][long]$probeWindow.HWND
+        Require ($probeTop -ne [IntPtr]::Zero) 'Fresh caption probe window has no HWND'
+        [void][BandProbe]::ShowWindow($probeTop,9)
+        Start-Sleep -Seconds 2
+        ActivateTestExplorer $probeTop $true
         $state.ForcedCaptionProbe.Passed=$true
     }catch{
         $state.ForcedCaptionProbe.Error=$_.Exception.Message
