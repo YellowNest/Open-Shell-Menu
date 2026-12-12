@@ -236,6 +236,7 @@ jobs:
               print('WINDOW_TREE',sample['Label'],sample['ExplorerPid'],sample['ClassicExplorerModules'],sample['ModuleError'])
               print('BAND_WINDOWS',sample['BandWindows'])
               print('NATIVE_REBAR_COUNTS',sample['Label'],sample['RebarCounts'])
+              print('NATIVE_REBAR_CHILDREN',sample['Label'],sample['RebarChildren'])
               assert all(x['BandCount'] >= 0 for x in sample['RebarCounts']),sample['RebarCounts']
               children={c['Handle']:c for c in sample['Children']}
               for wrapper in sample['BandWindows']:
