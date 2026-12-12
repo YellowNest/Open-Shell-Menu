@@ -80,7 +80,37 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
     $rebarChildren=@(foreach($hostEntry in $list | Where-Object {$_.Class -eq 'ReBarWindow32'}){
         @{Handle=$hostEntry.Handle;Children=@($list|Where-Object {$_.Parent -eq $hostEntry.Handle})}
     })
-    $snapshot=@{RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
+    # A deskband toolbar may be reparented directly into the native rebar.
+    # Record matching button fingerprints without claiming they prove ownership.
+    $nativeCandidates=@()
+    foreach($rebarEntry in $rebarChildren){
+        foreach($child in @($rebarEntry.Children|Where-Object {$_.Class -eq 'ToolbarWindow32'})){
+            $hwnd=[IntPtr][long]$child.Handle
+            $count=[BandProbe]::ToolbarQuery($hwnd,0x418,0)
+            $indices=@(1..3|ForEach-Object {[BandProbe]::ToolbarQuery($hwnd,0x419,[uint32]$_)})
+            $nativeCandidates+=@{Handle=$child.Handle;Parent=$child.Parent;Visible=$child.Visible;Width=$child.Right-$child.Left;Height=$child.Bottom-$child.Top;ButtonCount=$count;Indices=$indices;MatchesFixture=($count -eq $state.ExpectedButtonCount -and ($indices -join ',') -eq '0,1,2')}
+        }
+    }
+    $owned=@(foreach($child in $list|Where-Object {$_.Class -eq 'ToolbarWindow32'}){
+        $hwnd=[IntPtr][long]$child.Handle
+        if([BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2').ToInt64() -eq 1){
+            $child.NativeState=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.State').ToInt64()
+            $chain=@()
+            $ancestor=$hwnd
+            for($i=0;$i -lt 12 -and $ancestor -ne [IntPtr]::Zero;$i++){
+                $class=[Text.StringBuilder]::new(256)
+                [void][BandProbe]::GetClassName($ancestor,$class,256)
+                $bounds=New-Object 'BandProbe+Rect'
+                [void][BandProbe]::GetWindowRect($ancestor,[ref]$bounds)
+                $chain+=@{Handle=$ancestor.ToInt64();Class=$class.ToString();Visible=[BandProbe]::IsWindowVisible($ancestor);Width=$bounds.Right-$bounds.Left;Height=$bounds.Bottom-$bounds.Top}
+                if($ancestor -eq $h){break}
+                $ancestor=[BandProbe]::GetParent($ancestor)
+            }
+            $child.NativeAncestors=$chain
+            $child
+        }
+    })
+    $snapshot=@{NativeOwnedToolbars=$owned;NativeToolbarCandidates=$nativeCandidates;RebarChildren=$rebarChildren;RebarCounts=$rebarCounts;AlternateLayout=$layout;Label=$label;Location=[string]$window.LocationURL;Hwnd=$h.ToInt64();ExplorerPid=$procId;ClassicExplorerModules=$moduleNames;ModuleError=$moduleError;BandWindows=@($list|Where-Object {$_.Class -eq 'OpenShell.CBandWindow'});ConfirmedToolbars=$toolbars;Children=$list}
     if($tab){$state.TabSnapshots+=@($snapshot)}elseif($resize){$state.ResizeSnapshots+=@($snapshot)}else{$state.Snapshots+=@($snapshot)}
 }
 # Explorer can open a folder without granting the caller foreground ownership.
@@ -300,7 +330,17 @@ function TestUpButton($window,[string]$folder) {
     try {
         $sample=$state.Snapshots[-1]
         $layout=$sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent}|Select-Object -First 1
-        Require ($null -ne $layout) 'No verified alternate toolbar to click'
+        if($state.OS.Build -eq 26200){
+            # Control installer has no ownership marker. Require a unique exact
+            # test-button fingerprint, then independently verify real navigation.
+            $matching=@($sample.NativeToolbarCandidates|Where-Object {$_.MatchesFixture -and $_.Visible -and $_.Width -gt 0 -and $_.Height -gt 0})
+            Require ($matching.Count -eq 1) 'Expected one visible native toolbar matching the control fixture'
+            $match=$matching[0]
+            $owned=@($sample.Children|Where-Object {$_.Handle -eq $match.Handle})
+            Require ($owned.Count -eq 1) 'Control toolbar geometry missing'
+            $layout=@{Toolbar=$owned[0]}
+        }
+        Require ($null -ne $layout) 'No verified toolbar to click'
         $toolbar=[IntPtr][long]$layout.Toolbar.Handle
         $top=[IntPtr][long]$sample.Hwnd
         $record.ToolbarHwnd=$toolbar.ToInt64()
@@ -766,6 +806,7 @@ public static class BandProbe {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left,Top,Right,Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd,out Rect rect);
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr GetProp(IntPtr hwnd,string name);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd,int command);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
@@ -1001,9 +1042,17 @@ public static class BandProbe {
         $state.InstallFiles+=@{Registration=$key;Path=$dllPath;SHA256=$hash}
     }
     Publish 'COM_SERVERS_VERIFIED'
-    $settings='HKCU:\Software\OpenShell\ClassicExplorer\Settings'
-    New-Item -Path $settings -Force|Out-Null
+    # Registry New-Item -Force can replace an existing key and its children.
+    # Create the parent first, and never recreate existing component keys.
+    $componentRoot='HKCU:\Software\OpenShell\ClassicExplorer'
+    if(-not (Test-Path -LiteralPath $componentRoot)){New-Item -Path $componentRoot -Force|Out-Null}
+    $settings=Join-Path $componentRoot 'Settings'
+    if(-not (Test-Path -LiteralPath $settings)){New-Item -Path $settings|Out-Null}
+    Require ((Test-Path -LiteralPath $componentRoot) -and (Test-Path -LiteralPath $settings)) 'Component settings key unavailable'
+    # ShowedToolbar is stored at the component root, not its Settings child.
+    Remove-ItemProperty $componentRoot -Name ShowedToolbar -ErrorAction SilentlyContinue
     Remove-ItemProperty $settings -Name ShowedToolbar -ErrorAction SilentlyContinue
+    Require ($null -eq (Get-ItemProperty $componentRoot -Name ShowedToolbar -ErrorAction SilentlyContinue)) 'Auto activation marker was not cleared'
     $testItems=[string[]]@('Items=UpItem,BackItem,ForwardItem','UpItem.Command=up','UpItem.Tip=$Toolbar.GoUp','UpItem.Icon=,2','UpItem.IconDisabled=,3','BackItem.Command=back','BackItem.Icon=,2','BackItem.IconDisabled=,3','ForwardItem.Command=forward','ForwardItem.Icon=,2','ForwardItem.IconDisabled=,3')
     $state.Variant=(Get-Content ($source+'variant.txt') -TotalCount 1).Trim()
     $state.NoInitialToolbar=([int](Get-Content ($source+'noinitial.txt') -TotalCount 1).Trim() -eq 1)
@@ -1080,11 +1129,13 @@ public static class BandProbe {
         $visible=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
         $independent=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
         if(-not $state.Contains('LayoutObservations')){$state.LayoutObservations=@()}
-        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
+        $nativeVisible=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
+        $fingerprintVisible=@($sample.NativeToolbarCandidates|Where-Object {$_.MatchesFixture -and $_.Visible -and $_.Width -gt 0 -and $_.Height -gt 0})
+        $state.LayoutObservations+=@{Folder=$folder;VisibleCount=$visible.Count;IndependentCount=$independent.Count;NativeVisibleCount=$fingerprintVisible.Count;NativeFingerprints=$sample.NativeToolbarCandidates;BandWindows=$sample.BandWindows;Modules=$sample.ClassicExplorerModules}
         Publish 'LAYOUT_OBSERVATION_RECORDED'
         # Preserve the original four observations. Capture a separate, bounded
         # series only when the initial independent toolbar is absent.
-        if($independent.Count -ne 1){
+        if($independent.Count -ne 1 -and $fingerprintVisible.Count -ne 1){
             if(-not $state.Contains('DelayedLayoutObservations')){$state.DelayedLayoutObservations=@()}
             foreach($delay in @(5,10,15)){
                 Start-Sleep -Seconds $delay
@@ -1095,6 +1146,7 @@ public static class BandProbe {
                 Publish 'DELAYED_LAYOUT_OBSERVATION_RECORDED'
             }
         }
+        TestUpButton $window $folder
     }
     # Explicitly exercise the public native toolbar show/hide lifecycle in one
     # fresh folder. Keep the four baseline observations separate.
@@ -1115,6 +1167,7 @@ public static class BandProbe {
         $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
         $result.Snapshot=$sample
         $result.VisibleCount=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count
+        $result.NativeVisibleCount=@($sample.NativeToolbarCandidates|Where-Object {$_.MatchesFixture -and $_.Visible -and $_.Width -gt 0 -and $_.Height -gt 0}).Count
         $result.WrapperCount=@($sample.BandWindows).Count
         $state.NativeToggleObservations+=@($result)
         Publish 'NATIVE_TOGGLE_OBSERVED'

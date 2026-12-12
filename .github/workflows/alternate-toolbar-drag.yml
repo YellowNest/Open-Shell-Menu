@@ -1,4 +1,4 @@
-name: Compare automatic activation opt-out with explicit native toolbar visibility on 25H2
+name: Verify actual native 25H2 navigation on unchanged control installer
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/toolbar-25h2-baseline-comparison
+      - research/native-25h2-functional-control
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -16,29 +16,13 @@ on:
   workflow_dispatch:
 
 jobs:
-  native-win11:
+  control-win11:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: baseline
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 0
-          - variant: baseline
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 1
           - variant: combined
             os: 25H2
             profile: mixed
@@ -55,38 +39,22 @@ jobs:
             dark: 0
             dpi: 96
             noinitial: 1
-          - variant: baseline
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 0
-          - variant: baseline
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 1
           - variant: combined
             os: 25H2
             profile: labels
             alignment: 0
             movable: 1
             dark: 0
-            dpi: 144
-            noinitial: 0
+            dpi: 120
+            noinitial: 1
           - variant: combined
             os: 25H2
-            profile: labels
+            profile: dropdown
             alignment: 0
             movable: 1
             dark: 0
             dpi: 144
-            noinitial: 1
+            noinitial: 0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -259,6 +227,7 @@ jobs:
                       current=children.get(current['Parent'])
                   print('BAND_ANCESTRY',r.get('Variant'),r.get('OS',{}).get('UBR'),sample['Label'],chain)
                   print('BAND_DIRECT_CHILDREN',[c for c in sample['Children'] if c['Parent']==wrapper['Handle']])
+              print('NATIVE_TOOLBAR_FINGERPRINTS',sample['Label'],sample['NativeToolbarCandidates'])
               print('TOOLBARS',sample['ConfirmedToolbars'])
               print('ALTERNATE_LAYOUT',sample['AlternateLayout'])
               print('HOSTS',[c for c in sample['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow','toolbarwindow','TravelBand'))])
@@ -283,9 +252,15 @@ jobs:
               s=toggle['Snapshot']
               assert s['ExplorerPid'] and s['ClassicExplorerModules'],s
               assert all(x['BandCount']>=0 for x in s['RebarCounts']),s['RebarCounts']
+              print('NATIVE_TOGGLE_FINGERPRINTS',toggle['Show'],s['NativeToolbarCandidates'])
               print('NATIVE_TOGGLE_OBSERVED',r['Variant'],toggle['Show'],toggle['Succeeded'],toggle.get('HResult'),toggle['WrapperCount'],toggle['VisibleCount'],s['BandWindows'],s['RebarCounts'],s['ConfirmedToolbars'])
           print('LAYOUT_OBSERVATION_COMPLETE',r['Variant'],r['OS'],r['LayoutObservations'])
-          print('NOTE: successful job means observation collected, not that toolbar functionality passed')
+          print('CONTROL_NAVIGATION',r['NavigationTests'])
+          assert all(x['NativeVisibleCount']==1 for x in r['LayoutObservations']),r['LayoutObservations']
+          assert [x['NativeVisibleCount'] for x in toggles]==[0,1,0,1],toggles
+          nav=r['NavigationTests']
+          assert len(nav)==2 and all(x['Passed'] and x['InputMode']=='MOUSE' and x['After']=='C:\\' for x in nav),nav
+          print('CONTROL_FUNCTIONAL_PASS',r['OS'],nav)
           PY
       - name: Collect evidence-${{ matrix.noinitial }}
         if: always()
@@ -306,7 +281,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: baseline-comparison-${{ matrix.variant }}-${{ matrix.profile }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-${{ matrix.dpi }}-evidence
+          name: native-visibility-${{ matrix.variant }}-${{ matrix.profile }}-${{ matrix.dpi }}-${{ matrix.noinitial }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
