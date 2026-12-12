@@ -236,7 +236,7 @@ jobs:
               print('ALTERNATE_LAYOUT',sample['AlternateLayout'])
               print('HOSTS',[c for c in sample['Children'] if any(k.lower() in c['Class'].lower() for k in ('rebar','shelltab','directui','xaml','desktopwindowcontent','workerw','defview','bandwindow','toolbarwindow','TravelBand'))])
           assert r.get('Terminal') is True and r.get('Stage')=='LAYOUT_OBSERVATION_COMPLETE',r.get('Failure')
-          assert r['OS']['Build']==26200 and r['OS']['UBR'] in (6584,8037) and r['OS']['DisplayVersion']=='25H2',r['OS']
+          assert r['OS']['Build']==26200 and r['OS']['UBR']==6584 and r['OS']['DisplayVersion']=='25H2',r['OS']
           assert r['Variant']==os.environ['EXPECTED_VARIANT'],r['Variant']
           assert r['SessionDPI']==int(os.environ['EXPECTED_DPI'])
           assert r['RegisteredBand'] and r['RegisteredBHO']
