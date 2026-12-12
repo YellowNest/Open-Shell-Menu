@@ -323,6 +323,10 @@
 #define IDS_STATUS_FONT_TIP             2245
 #define IDS_FOLDEROPTIONS               2246
 #define IDS_FOLDEROPTIONS_TIP           2247
+#define IDS_RIGHT_ALIGN_TOOLBAR          2248
+#define IDS_RIGHT_ALIGN_TOOLBAR_TIP      2249
+#define IDS_MOVABLE_TOOLBAR             2250
+#define IDS_MOVABLE_TOOLBAR_TIP         2251
 
 // Next default values for new objects
 // 
