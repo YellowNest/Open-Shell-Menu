@@ -1,4 +1,4 @@
-name: Compare native rebar ownership in historical 25H2 failures
+name: Compare baseline and combined on fixed Windows 26200.6584
 
 permissions:
   contents: read
@@ -32,23 +32,16 @@ jobs:
             dpi: 96
           - variant: baseline
             os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 120
-          - variant: baseline
-            os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - variant: baseline
-            os: 25H2
             profile: labels
             alignment: 1
             movable: 1
+            dark: 1
+            dpi: 96
+          - variant: baseline
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 0
             dark: 1
             dpi: 96
           - variant: combined
@@ -60,23 +53,16 @@ jobs:
             dpi: 96
           - variant: combined
             os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 120
-          - variant: combined
-            os: 25H2
-            profile: separator
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 192
-          - variant: combined
-            os: 25H2
             profile: labels
             alignment: 1
             movable: 1
+            dark: 1
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 0
             dark: 1
             dpi: 96
     steps:
@@ -178,7 +164,11 @@ jobs:
           }
           media=()
           version=11
-          if [[ "$EXPECTED_OS" == "26H2" ]]; then
+          if [[ "$EXPECTED_OS" == "25H2" ]]; then
+            # Fixed Microsoft consumer ISO and SHA256 from dockur/windows src/define.sh.
+            download_verified 'https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26200.6584.250915-1905.25h2_ge_release_svc_refresh_CLIENT_CONSUMER_x64FRE_en-us.iso' "$ROOT/25h2.iso" sha256 d141f6030fed50f75e2b03e1eb2e53646c4b21e5386047cb860af5223f102a32
+            media=(-v "$ROOT/25h2.iso:/custom.iso:ro")
+          elif [[ "$EXPECTED_OS" == "26H2" ]]; then
             download_verified 'https://software-static.download.prss.microsoft.com/dbazure/26300.9457.260913-1737.26h2_ge_release_svc_refresh_CLIENTENTERPRISEEVAL_OEMRET_x64FRE_en-us.iso' "$ROOT/26h2.iso" sha256 bc3f24086ebadc94489066b5ad78089e2cf5c3491e90e790bb81a2b199c10e38
             media=(-v "$ROOT/26h2.iso:/custom.iso:ro")
             version=11e
