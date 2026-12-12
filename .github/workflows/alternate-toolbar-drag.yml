@@ -1,4 +1,4 @@
-name: Extend fixed 26H2 media sign-out and scaled interaction validation
+name: Restore reboot fixture for incomplete fixed 26H2 interaction tests
 
 permissions:
   contents: read
@@ -71,6 +71,18 @@ jobs:
             movable: 1
             dark: 1
             dpi: 144
+          - os: 26H2
+            profile: separator
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 144
+          - os: 26H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 192
     steps:
       - uses: actions/checkout@v4
         with:

@@ -995,11 +995,7 @@ public static class BandProbe {
         $state.DpiResumeTask=@{Name=$registered.TaskName;User=$registered.Principal.UserId;LogonType=[string]$registered.Principal.LogonType;RunLevel=[string]$registered.Principal.RunLevel;State=[string]$registered.State}
         $state.ExpectedDPI | Set-Content $dpiMarker -Encoding ASCII
         Publish 'RESTARTING_FOR_DPI'
-        # A fresh interactive logon applies HKCU DPI without rebooting the VM.
-        # The scheduled task resumes in the same account after auto-logon.
-        Publish 'SIGNING_OUT_FOR_DPI'
-        & "$env:SystemRoot\System32\shutdown.exe" /l
-        Require ($LASTEXITCODE -eq 0) 'DPI sign-out request failed'
+        Restart-Computer -Force
         exit
     }
     if(Test-Path $dpiMarker){
