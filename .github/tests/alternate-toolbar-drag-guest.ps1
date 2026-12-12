@@ -150,12 +150,27 @@ function TestToolbarDivider($layout,[IntPtr]$top,[string]$label) {
     Require ($contrast -eq $state.HighContrast) 'High contrast state changed during test'
     if(-not $contrast){Require ($dark -eq $state.Dark) 'Unexpected configured Windows theme'}
     $expected=if($contrast){[BandProbe]::GetSysColor(8)}elseif($dark){0x003A3A3A}else{[BandProbe]::GetSysColor(22)}
-    $pixels=@()
-    foreach($fraction in @(0.25,0.5,0.75)){
-        $x=$bounds.Left+[int][Math]::Floor(($bounds.Right-$bounds.Left)*$fraction)
-        $pixels+=@([BandProbe]::ScreenPixel($x,($bounds.Bottom-1)))
+    $samples=@()
+    $passed=$false
+    for($attempt=0;$attempt -lt 12;$attempt++){
+        Require ([BandProbe]::GetAncestor($wrapper,2) -eq $top) 'Divider belongs to another window'
+        Require ([BandProbe]::GetWindowRect($wrapper,[ref]$bounds)) 'Cannot refresh divider bounds'
+        $pixels=@()
+        $hits=@()
+        foreach($fraction in @(0.25,0.5,0.75)){
+            $x=$bounds.Left+[int][Math]::Floor(($bounds.Right-$bounds.Left)*$fraction)
+            $y=$bounds.Bottom-1
+            $hit=[BandProbe]::Hit($x,$y)
+            $hits+=@($hit.ToInt64())
+            $pixels+=@([BandProbe]::ScreenPixel($x,$y))
+        }
+        $samples+=@{Attempt=$attempt;Pixels=$pixels;Hits=$hits;Expected=$expected;Wrapper=$wrapper.ToInt64();Foreground=[BandProbe]::GetForegroundWindow().ToInt64()}
+        $passed=(@($pixels|Where-Object {$_ -ne $expected}).Count -eq 0) -and (@($hits|Where-Object {$_ -ne $wrapper.ToInt64()}).Count -eq 0) -and ([BandProbe]::GetForegroundWindow() -eq $top)
+        if($passed){break}
+        Start-Sleep -Milliseconds 250
     }
-    $passed=(@($pixels|Where-Object {$_ -ne $expected}).Count -eq 0)
+    $state.DividerPixelProbe=@{Label=$label;Samples=$samples}
+    Publish 'DIVIDER_PIXELS_SAMPLED'
     $dpi=[BandProbe]::GetDpiForWindow($toolbar)
     Require ($dpi -eq $state.ExpectedDPI) ('Unexpected toolbar DPI: '+$dpi)
     if($contrast -and $state.Movable){
@@ -919,13 +934,30 @@ public static class BandProbe {
         New-ItemProperty -Path $desktop -Name LogPixels -PropertyType DWord -Value $state.ExpectedDPI -Force|Out-Null
         # Apply the requested scale in a fresh interactive logon, before installing
         # the candidate or collecting any measurements. A marker prevents loops.
+        # Resume in the same interactive account using a logon trigger rather than
+        # RunOnce, which can be consumed before the test process starts.
+        $identity=[Security.Principal.WindowsIdentity]::GetCurrent()
+        $principal=New-Object Security.Principal.WindowsPrincipal($identity)
+        $level=if($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){'Highest'}else{'Limited'}
+        $taskName='OpenShellDpiRegression'
+        $action=New-ScheduledTaskAction -Execute (Join-Path $PSHOME 'powershell.exe') -Argument '-NoProfile -STA -WindowStyle Minimized -ExecutionPolicy Bypass -File C:\OEM\issue2365-guest.ps1'
+        $trigger=New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+        $taskPrincipal=New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel $level
+        $taskSettings=New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $taskPrincipal -Settings $taskSettings -Force|Out-Null
+        $registered=Get-ScheduledTask -TaskName $taskName
+        $state.DpiResumeTask=@{Name=$registered.TaskName;User=$registered.Principal.UserId;LogonType=[string]$registered.Principal.LogonType;RunLevel=[string]$registered.Principal.RunLevel;State=[string]$registered.State}
         $state.ExpectedDPI | Set-Content $dpiMarker -Encoding ASCII
-        $runOnce='HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
-        New-Item -Path $runOnce -Force|Out-Null
-        New-ItemProperty -Path $runOnce -Name OpenShellDpiRegression -PropertyType String -Value 'powershell.exe -NoProfile -STA -WindowStyle Minimized -ExecutionPolicy Bypass -File C:\OEM\issue2365-guest.ps1' -Force|Out-Null
         Publish 'RESTARTING_FOR_DPI'
         Restart-Computer -Force
         exit
+    }
+    if(Test-Path $dpiMarker){
+        $resumeTask=Get-ScheduledTask -TaskName 'OpenShellDpiRegression' -ErrorAction SilentlyContinue
+        Require ($null -ne $resumeTask) 'DPI resume task missing after restart'
+        $resumeInfo=Get-ScheduledTaskInfo -TaskName 'OpenShellDpiRegression'
+        $state.DpiResumeTask=@{Name=$resumeTask.TaskName;State=[string]$resumeTask.State;LastRunTime=$resumeInfo.LastRunTime.ToString('o');LastTaskResult=$resumeInfo.LastTaskResult}
+        Unregister-ScheduledTask -TaskName 'OpenShellDpiRegression' -Confirm:$false
     }
     Publish 'SESSION_DPI_VERIFIED'
     Copy-Item ($source+'setup.exe') C:\OEM\setup.exe -Force
