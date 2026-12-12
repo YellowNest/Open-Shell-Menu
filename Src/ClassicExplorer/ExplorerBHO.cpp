@@ -1700,21 +1700,27 @@ static LRESULT CALLBACK AlternateGripProc( HWND hWnd, UINT uMsg, WPARAM wParam, 
 			HDC dc=BeginPaint(hWnd,&paint);
 			RECT rc={};
 			GetClientRect(hWnd,&rc);
-			bool dark=ShouldAppsUseDarkMode();
+			HIGHCONTRAST contrast={sizeof(contrast)};
+			bool highContrast=SystemParametersInfo(SPI_GETHIGHCONTRAST,sizeof(contrast),&contrast,0) &&
+				(contrast.dwFlags&HCF_HIGHCONTRASTON);
+			bool dark=!highContrast && ShouldAppsUseDarkMode();
 			HBRUSH background=dark?state->band->GetDarkBackgroundBrush():GetSysColorBrush(COLOR_WINDOW);
-			if (background) FillRect(dc,&rc,background);
+			if (!background) background=GetSysColorBrush(COLOR_WINDOW);
+			FillRect(dc,&rc,background);
 			RECT grip=rc;
 			grip.left+=2; grip.right-=2;
 			grip.top+=4; grip.bottom-=4;
 			if (grip.right>grip.left && grip.bottom>grip.top)
 			{
-				HTHEME theme=dark?NULL:OpenThemeData(hWnd,L"REBAR");
+				HTHEME theme=(dark || highContrast)?NULL:OpenThemeData(hWnd,L"REBAR");
 				HRESULT hr=theme?DrawThemeBackground(theme,dc,RP_GRIPPER,0,&grip,NULL):E_FAIL;
 				if (theme) CloseThemeData(theme);
 				if (FAILED(hr))
 				{
-					HBRUSH brush=dark?state->band->GetDarkBorderBrush():GetSysColorBrush(COLOR_3DSHADOW);
-					if (brush) FillRect(dc,&grip,brush);
+					HBRUSH brush=highContrast?GetSysColorBrush(COLOR_WINDOWTEXT):
+						(dark?state->band->GetDarkBorderBrush():GetSysColorBrush(COLOR_3DSHADOW));
+					if (!brush) brush=GetSysColorBrush(COLOR_WINDOWTEXT);
+					FillRect(dc,&grip,brush);
 				}
 			}
 			EndPaint(hWnd,&paint);
