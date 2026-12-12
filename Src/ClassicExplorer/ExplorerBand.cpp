@@ -2596,7 +2596,7 @@ bool CExplorerBand::LayoutNativeFallback( void )
 			return discard(19);
 		height=rc.top;
 		// No other visible direct child may occupy the borrowed rectangle.
-		for (HWND other=GetWindow(host,GW_CHILD);other;other=GetWindow(other,GW_HWNDNEXT))
+		for (HWND other=::GetWindow(host,GW_CHILD);other;other=::GetWindow(other,GW_HWNDNEXT))
 		{
 			if (other==view || other==band->m_hWnd || !IsWindowVisible(other)) continue;
 			RECT bounds={}, overlap={}, row={0,0,rc.right,height};
