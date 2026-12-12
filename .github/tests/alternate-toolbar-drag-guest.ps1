@@ -1091,7 +1091,9 @@ public static class BandProbe {
         [void][BandProbe]::ShowWindow($top,9)
         Start-Sleep -Seconds 2
         Require (-not [BandProbe]::IsZoomed($top)) 'Cannot restore Explorer before baseline snapshot'
-        ActivateTestExplorer $top $true
+        # Move the forced probe after the normal functional checks so a
+        # missing native caption does not suppress their evidence.
+        if(-not $state.Contains('CaptionProbeTarget')){$state.CaptionProbeTarget=$top.ToInt64()}
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
         $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}
@@ -1127,6 +1129,13 @@ public static class BandProbe {
     TestHistory $window
     TestTabs $window
     if($state.Movable){TestPositionAfterExplorerRestart}
+    $state.ForcedCaptionProbe=@{Passed=$false}
+    try {
+        ActivateTestExplorer ([IntPtr][long]$window.HWND) $true
+        $state.ForcedCaptionProbe.Passed=$true
+    }catch{
+        $state.ForcedCaptionProbe.Error=$_.Exception.Message
+    }
     Publish 'READING_TRACE'
     $state.Trace=@(ReadTrace)
     Publish 'TRACE_CAPTURED'
@@ -1145,6 +1154,7 @@ public static class BandProbe {
     }
     $state.MarkerAbsent=(-not (Test-Path $trace))
     Require $state.MarkerAbsent 'Diagnostic marker unexpectedly exists after tests'
+    Require $state.ForcedCaptionProbe.Passed ('Forced caption probe: '+$state.ForcedCaptionProbe.Error)
     Publish 'PROBE_COMPLETE' $true
 }catch{
     $state.Failure=$_.Exception.Message
