@@ -1147,6 +1147,9 @@ public static class BandProbe {
         Require ($probeTop -ne [IntPtr]::Zero) 'Fresh caption probe window has no HWND'
         [void][BandProbe]::ShowWindow($probeTop,9)
         Start-Sleep -Seconds 2
+        # Expose the target before probing its non-client caption. ShowWindow
+        # alone does not guarantee foreground ownership on modern Explorer.
+        ActivateTestExplorer $probeTop
         ActivateTestExplorer $probeTop $true
         $state.ForcedCaptionProbe.Passed=$true
     }catch{
