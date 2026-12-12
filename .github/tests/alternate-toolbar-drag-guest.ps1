@@ -110,7 +110,7 @@ function ActivateTestExplorer([IntPtr]$top,[bool]$forceCaption=$false) {
         if($forceCaption -or [BandProbe]::GetForegroundWindow() -ne $top){
             # Only click an exposed, verified non-client caption belonging to
             # this exact window. Never click a tab, button or content control.
-            $record.CaptionFallback=@{Attempted=$false}
+            $record.CaptionFallback=@{Attempted=$false;HitHistogram=@{};RootHits=0;Samples=0}
             $rect=New-Object 'BandProbe+Rect'
             if([BandProbe]::GetWindowRect($top,[ref]$rect)){
                 $left=[Math]::Max(0,$rect.Left+12)
@@ -119,10 +119,20 @@ function ActivateTestExplorer([IntPtr]$top,[bool]$forceCaption=$false) {
                 for($y=[Math]::Max(0,$rect.Top+8);$y -le $bottom -and -not $record.CaptionFallback.Attempted;$y+=8){
                     for($x=$left;$x -le $right;$x+=16){
                         $hit=[BandProbe]::Hit($x,$y)
-                        if($hit -eq $top -and [BandProbe]::NonClientHit($top,$x,$y) -eq 2){
+                        $record.CaptionFallback.Samples++
+                        if($hit -eq $top){
+                            $record.CaptionFallback.RootHits++
+                            $code=[BandProbe]::NonClientHit($top,$x,$y)
+                            $key=[string]$code
+                            if(-not $record.CaptionFallback.HitHistogram.ContainsKey($key)){$record.CaptionFallback.HitHistogram[$key]=0}
+                            $record.CaptionFallback.HitHistogram[$key]++
+                        }else{$code=-999}
+                        if($hit -eq $top -and $code -eq 2){
                             [void][BandProbe]::SetCursorPos($x,$y)
                             if([BandProbe]::Hit($x,$y) -ne $top -or [BandProbe]::NonClientHit($top,$x,$y) -ne 2){continue}
-                            $record.CaptionFallback=@{Attempted=$true;X=$x;Y=$y}
+                            $record.CaptionFallback.Attempted=$true
+                            $record.CaptionFallback.X=$x
+                            $record.CaptionFallback.Y=$y
                             $record.Method='VERIFIED_CAPTION_CLICK'
                             [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
                             try { Start-Sleep -Milliseconds 50 }
