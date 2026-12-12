@@ -1,4 +1,4 @@
-name: Compare baseline and combined on fixed Windows 26200.6584
+name: Isolate fixed 25H2 native band visibility across toolbar profiles
 
 permissions:
   contents: read
@@ -28,12 +28,19 @@ jobs:
             profile: mixed
             alignment: 1
             movable: 1
+            dark: 0
+            dpi: 96
+          - variant: baseline
+            os: 25H2
+            profile: mixed
+            alignment: 0
+            movable: 0
             dark: 1
             dpi: 96
           - variant: baseline
             os: 25H2
             profile: labels
-            alignment: 1
+            alignment: 0
             movable: 1
             dark: 1
             dpi: 96
@@ -42,6 +49,55 @@ jobs:
             profile: separator
             alignment: 0
             movable: 0
+            dark: 0
+            dpi: 96
+          - variant: baseline
+            os: 25H2
+            profile: dropdown
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 96
+          - variant: baseline
+            os: 25H2
+            profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 1
+            dpi: 144
+          - variant: combined
+            os: 25H2
+            profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: mixed
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 96
+          - variant: combined
+            os: 25H2
+            profile: dropdown
+            alignment: 1
+            movable: 1
             dark: 1
             dpi: 96
           - variant: combined
@@ -50,21 +106,7 @@ jobs:
             alignment: 1
             movable: 1
             dark: 1
-            dpi: 96
-          - variant: combined
-            os: 25H2
-            profile: labels
-            alignment: 1
-            movable: 1
-            dark: 1
-            dpi: 96
-          - variant: combined
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 96
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
