@@ -1,4 +1,4 @@
-name: Validate DPI through interactive sign-out without VM reboot
+name: Extend fixed 26H2 media sign-out and scaled interaction validation
 
 permissions:
   contents: read
@@ -23,41 +23,53 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: 25H2
+          - os: 26H2
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 192
+          - os: 26H2
+            profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 192
+          - os: 26H2
             profile: labels
             alignment: 0
             movable: 1
             dark: 1
             dpi: 144
-          - os: 25H2
-            profile: mixed
+          - os: 26H2
+            profile: labels
+            alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 192
+          - os: 26H2
+            profile: separator
             alignment: 0
             movable: 0
             dark: 1
             dpi: 120
-          - os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 144
-          - os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-          - os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
           - os: 26H2
             profile: separator
             alignment: 1
+            movable: 0
+            dark: 0
+            dpi: 192
+          - os: 26H2
+            profile: dropdown
+            alignment: 0
             movable: 1
             dark: 0
+            dpi: 192
+          - os: 26H2
+            profile: dropdown
+            alignment: 1
+            movable: 1
+            dark: 1
             dpi: 144
     steps:
       - uses: actions/checkout@v4
