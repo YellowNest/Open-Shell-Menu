@@ -596,10 +596,16 @@ function CheckActiveTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expec
         $l=$layouts[0]
         if(-not $l.FitsHost -or -not $l.Separate -or $l.Toolbar.Parent -ne $ownedWrappers[0].Handle -or ($l.Toolbar.Right-$l.Toolbar.Left) -ne ($e.Host.Right-$e.Host.Left)){$check.HostLayoutValid=$false}
         $hits=0
+        $e.ToolbarHitSamples=@()
         foreach($fraction in @(0.03,0.25,0.5,0.75,0.97)){
             $x=[int]($l.Toolbar.Left+($l.Toolbar.Right-$l.Toolbar.Left)*$fraction)
             $y=[int](($l.Toolbar.Top+$l.Toolbar.Bottom)/2)
-            if([BandProbe]::Hit($x,$y).ToInt64() -eq $l.Toolbar.Handle){$hits++}
+            $hit=[BandProbe]::Hit($x,$y)
+            $toolbarHandle=[IntPtr][long]$l.Toolbar.Handle
+            $grip=[BandProbe]::GetDlgItem($toolbarHandle,0x6E01)
+            $own=($hit -eq $toolbarHandle -or ($state.Movable -and $grip -ne [IntPtr]::Zero -and $hit -eq $grip -and [BandProbe]::GetParent($grip) -eq $toolbarHandle -and [BandProbe]::IsWindowVisible($grip)))
+            $e.ToolbarHitSamples+=@{X=$x;Y=$y;Hit=$hit.ToInt64();Grip=$grip.ToInt64();Owned=$own}
+            if($own){$hits++}
         }
         $e.ToolbarOwnHits=$hits
         if($hits -gt 0){$check.ScreenToolbars++}

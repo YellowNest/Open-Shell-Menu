@@ -1,4 +1,4 @@
-name: Validate bounded caption activation fallback
+name: Verify tab toolbar hit ownership including positioning grip
 
 permissions:
   contents: read
@@ -25,22 +25,22 @@ jobs:
         include:
           - os: 25H2
             profile: mixed
-            alignment: 1
+            alignment: 0
             movable: 1
-            dark: 1
-            dpi: 96
+            dark: 0
+            dpi: 192
           - os: 25H2
             profile: mixed
             alignment: 1
-            movable: 0
-            dark: 1
+            movable: 1
+            dark: 0
             dpi: 192
-          - os: 26H2
-            profile: dropdown
+          - os: 25H2
+            profile: mixed
             alignment: 0
             movable: 0
-            dark: 1
-            dpi: 96
+            dark: 0
+            dpi: 144
     steps:
       - uses: actions/checkout@v4
         with:
