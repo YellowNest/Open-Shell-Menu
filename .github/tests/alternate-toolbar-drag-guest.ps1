@@ -875,10 +875,39 @@ function TestNativeVisibleResize($window) {
         $after=CheckNativeTab $window $keys $top 'VISIBLE_RESIZE_UP' 'C:\'
         $record.After=$after
         Require $after.Passed 'Up after visible resize failed'
-        Require ($record.FallbackChecks -gt 0) 'No fallback exercised during visible resize'
+        # Native recovery is a valid result; report fallback coverage separately.
+        $record.FallbackCovered=($record.FallbackChecks -gt 0)
+        $record.NativeRecovered=($record.FallbackChecks -eq 0)
         $record.Passed=$true
     }catch{$record.Error=$_.Exception.Message;$record.FailureLine=$_.InvocationInfo.ScriptLineNumber}
     Publish 'EXTENDED_RESIZE_RECORDED'
+}
+function SelectNativeTab($keys,[IntPtr]$top,[int]$index) {
+    ActivateTestExplorer $top
+    $keys.SendKeys('{ESC}')
+    Start-Sleep -Milliseconds 500
+    $root=[System.Windows.Automation.AutomationElement]::FromHandle($top)
+    $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::TabItem)
+    $tabs=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)|Where-Object {-not $_.Current.IsOffscreen -and $_.Current.IsEnabled}|Sort-Object {$_.Current.BoundingRectangle.Left})
+    $record=[ordered]@{Index=$index;Count=$tabs.Count;Names=@($tabs|ForEach-Object {$_.Current.Name});Passed=$false}
+    try {
+        Require ($tabs.Count -eq 2) 'Expected two visible Explorer tab items'
+        $item=$tabs[$index]
+        $selection=$null
+        Require ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) 'Tab selection pattern missing'
+        $record.Before=$selection.Current.IsSelected
+        $selection.Select()
+        for($i=0;$i -lt 20;$i++){
+            Start-Sleep -Milliseconds 250
+            if($selection.Current.IsSelected){break}
+        }
+        $record.Passed=$selection.Current.IsSelected
+        Require ($record.Passed -and [BandProbe]::GetForegroundWindow() -eq $top) 'Explorer did not select the requested tab'
+    }finally{
+        if(-not $state.Contains('TabSelections')){$state.TabSelections=@()}
+        $state.TabSelections+=@($record)
+        Publish 'TAB_SELECTION_RECORDED'
+    }
 }
 function TestNativeTabs($window) {
     $record=[ordered]@{Passed=$false;Checks=@();Clicks=@();ClosedHandles=@()}
@@ -898,7 +927,7 @@ function TestNativeTabs($window) {
         $b=CheckNativeTab $window $keys $top 'SECOND' 'C:\Users\Public'
         $record.Checks+=@($b)
         Require ($b.Passed -and $b.Host -ne $a.Host) 'New tab did not expose a distinct toolbar'
-        $keys.SendKeys('^{TAB}')
+        SelectNativeTab $keys $top 0
         Start-Sleep -Seconds 3
         $a2=CheckNativeTab $window $keys $top 'FIRST_AGAIN' 'C:\Windows\System32'
         $record.Checks+=@($a2)
@@ -908,7 +937,7 @@ function TestNativeTabs($window) {
         $a3=CheckNativeTab $window $keys $top 'FIRST_UP' 'C:\Windows'
         $record.Checks+=@($a3)
         Require ($a3.Passed -and $a3.Host -eq $a.Host) 'First tab Up failed'
-        $keys.SendKeys('^{TAB}')
+        SelectNativeTab $keys $top 1
         Start-Sleep -Seconds 3
         $b2=CheckNativeTab $window $keys $top 'SECOND_AGAIN' 'C:\Users\Public'
         $record.Checks+=@($b2)

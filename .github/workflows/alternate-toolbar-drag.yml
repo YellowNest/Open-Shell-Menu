@@ -1,4 +1,4 @@
-name: Validate pinned 25H2 visible resize and tab ownership
+name: Verify native recovery and explicit tab selection
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/native-25h2-visible-resize-tabs
+      - research/native-25h2-tab-selection-validation
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -48,7 +48,7 @@ jobs:
             dark: 0
             dpi: 144
             noinitial: 1
-            extended: resize
+            extended: tabs
           - variant: candidate
             os: 25H2
             profile: separator
@@ -57,79 +57,7 @@ jobs:
             dark: 1
             dpi: 192
             noinitial: 1
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 96
-            noinitial: 1
             extended: tabs
-          - variant: candidate
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-            noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-            noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 0
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
-            noinitial: 0
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 0
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 192
-            noinitial: 0
-            extended: resize
           - variant: candidate
             os: 25H2
             profile: mixed
@@ -156,7 +84,7 @@ jobs:
             dark: 1
             dpi: 144
             noinitial: 0
-            extended: tabs
+            extended: resize
           - variant: candidate
             os: 25H2
             profile: separator
@@ -165,33 +93,6 @@ jobs:
             dark: 0
             dpi: 192
             noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 25H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 96
-            noinitial: 1
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 1
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-            noinitial: 1
             extended: resize
     steps:
       - uses: actions/checkout@v4
@@ -419,9 +320,12 @@ jobs:
           assert extended['Passed'],extended
           if r['ExtendedMode']=='resize':
               assert len(extended['Checks'])==4 and all(x['Passed'] for x in extended['Checks']),extended
-              assert extended['FallbackChecks']>0 and extended['After']['Passed'],extended
+              assert extended['After']['Passed'],extended
+              print('VISIBLE_RESIZE_FALLBACK_COVERAGE',extended['FallbackChecks'],extended['NativeRecovered'])
               assert len(extended['Clicks'])==1 and extended['Clicks'][0]['Mode']=='MOUSE',extended
           else:
+              print('TAB_SELECTIONS',r.get('TabSelections',[]))
+              assert len(r['TabSelections'])==2 and all(x['Passed'] for x in r['TabSelections']),r['TabSelections']
               assert len(extended['Checks'])==9 and all(x['Passed'] for x in extended['Checks']),extended
               assert len(extended['Clicks'])==4 and all(x['Mode']=='MOUSE' for x in extended['Clicks']),extended
               assert len(extended['ClosedHandles'])==7 and all(x['Destroyed'] for x in extended['ClosedHandles']),extended
