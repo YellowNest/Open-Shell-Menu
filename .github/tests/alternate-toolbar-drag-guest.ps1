@@ -1299,9 +1299,11 @@ public static class BandProbe {
         $winlogon='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
         $auto=Get-ItemProperty $winlogon -ErrorAction Stop
         if([string]$auto.AutoAdminLogon -eq '1' -and [string]$auto.DefaultUserName -eq $env:USERNAME){
-            $prior=Get-ItemPropertyValue $winlogon -Name ForceAutoLogon -ErrorAction SilentlyContinue
-            @{Present=($null -ne $prior);Value=$prior} | ConvertTo-Json -Compress | Set-Content C:\OEM\issue2365-logon-restore.json -Encoding UTF8
-            Set-ItemProperty $winlogon -Name ForceAutoLogon -Value '1' -Type String
+            $priorProperty=$auto.PSObject.Properties['ForceAutoLogon']
+            $prior=if($null -ne $priorProperty){$priorProperty.Value}else{$null}
+            @{Present=($null -ne $priorProperty);Value=$prior} | ConvertTo-Json -Compress | Set-Content C:\OEM\issue2365-logon-restore.json -Encoding UTF8
+            New-ItemProperty -Path $winlogon -Name ForceAutoLogon -Value '1' -PropertyType String -Force|Out-Null
+            Require ((Get-ItemProperty -Path $winlogon -Name ForceAutoLogon).ForceAutoLogon -eq '1') 'Guest logon setting was not applied'
             Publish 'SIGNING_OUT_FOR_DPI'
             & shutdown.exe /l
         }else{
@@ -1315,7 +1317,7 @@ public static class BandProbe {
         if(Test-Path $restore){
             $saved=Get-Content $restore -Raw|ConvertFrom-Json
             $winlogon='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-            if($saved.Present){Set-ItemProperty $winlogon -Name ForceAutoLogon -Value ([string]$saved.Value) -Type String}
+            if($saved.Present){New-ItemProperty -Path $winlogon -Name ForceAutoLogon -Value ([string]$saved.Value) -PropertyType String -Force|Out-Null}
             else{Remove-ItemProperty $winlogon -Name ForceAutoLogon -ErrorAction SilentlyContinue}
             Remove-Item $restore
         }
