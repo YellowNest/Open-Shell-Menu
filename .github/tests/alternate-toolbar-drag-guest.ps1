@@ -899,12 +899,12 @@ function TestNativeVisibleResize($window) {
     }catch{$record.Error=$_.Exception.Message;$record.FailureLine=$_.InvocationInfo.ScriptLineNumber}
     Publish 'EXTENDED_RESIZE_RECORDED'
 }
-function SelectNativeTab($keys,[IntPtr]$top,[int]$index) {
+function SelectNativeTab($window,$keys,[IntPtr]$top,[int]$index,[string]$expected,[long]$expectedHost) {
     ActivateTestExplorer $top
     $keys.SendKeys('{ESC}')
     Start-Sleep -Milliseconds 500
     $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::TabItem)
-    $record=[ordered]@{Index=$index;Count=0;Names=@();Passed=$false;Discovery=@()}
+    $record=[ordered]@{Index=$index;Count=0;Names=@();Passed=$false;Discovery=@();Method='UIA';Expected=$expected;ExpectedHost=$expectedHost}
     try {
         # The XAML accessibility tree can be rebuilt after address navigation.
         # Reacquire elements on each observation, preserving the exact-two check.
@@ -923,7 +923,23 @@ function SelectNativeTab($keys,[IntPtr]$top,[int]$index) {
             }
             Start-Sleep -Milliseconds 500
         }
-        Require ($tabs.Count -eq 2) 'Expected two visible Explorer tab items'
+        if($tabs.Count -ne 2){
+            # Explorer may not expose both TabItems through UIA at high DPI.
+            # Exercise the documented keyboard tab-switch operation instead.
+            # No direct navigation or toolbar activation is permitted here.
+            $record.Method='KEYBOARD'
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground before tab switch'
+            $shortcut=if($index -eq 0){'^+{TAB}'}else{'^{TAB}'}
+            $record.Shortcut=$shortcut
+            $keys.SendKeys($shortcut)
+            Start-Sleep -Seconds 2
+            $observed=WaitNativeTab $window $keys $top ('KEYBOARD_SELECTION_'+$index) $expected
+            $record.ObservedPath=$observed.Actual
+            $record.ObservedHost=$observed.Host
+            $record.Passed=($observed.Passed -and $observed.Host -eq $expectedHost -and [BandProbe]::GetForegroundWindow() -eq $top)
+            Require $record.Passed 'Keyboard selection did not restore the expected tab and screen-owning toolbar'
+            return
+        }
         $item=$tabs[$index]
         $selection=$null
         Require ($item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) 'Tab selection pattern missing'
@@ -959,7 +975,7 @@ function TestNativeTabs($window) {
         $b=WaitNativeTab $window $keys $top 'SECOND' 'C:\Users\Public'
         $record.Checks+=@($b)
         Require ($b.Passed -and $b.Host -ne $a.Host) 'New tab did not expose a distinct toolbar'
-        SelectNativeTab $keys $top 0
+        SelectNativeTab $window $keys $top 0 'C:\Windows\System32' $a.Host
         Start-Sleep -Seconds 3
         $a2=CheckNativeTab $window $keys $top 'FIRST_AGAIN' 'C:\Windows\System32'
         $record.Checks+=@($a2)
@@ -969,7 +985,7 @@ function TestNativeTabs($window) {
         $a3=CheckNativeTab $window $keys $top 'FIRST_UP' 'C:\Windows'
         $record.Checks+=@($a3)
         Require ($a3.Passed -and $a3.Host -eq $a.Host) 'First tab Up failed'
-        SelectNativeTab $keys $top 1
+        SelectNativeTab $window $keys $top 1 'C:\Users\Public' $b.Host
         Start-Sleep -Seconds 3
         $b2=CheckNativeTab $window $keys $top 'SECOND_AGAIN' 'C:\Users\Public'
         $record.Checks+=@($b2)
