@@ -965,6 +965,23 @@ function TestNativeTabs($window) {
         $keys=New-Object -ComObject WScript.Shell
         $top=[IntPtr][long]$window.HWND
         ActivateTestExplorer $top
+        # A restored Explorer can expose a clipped XAML tab strip at 200%.
+        # Test the maximized high-DPI layout independently of the restored
+        # resize cases; record the actual viewport and verify maximization.
+        $before=New-Object 'BandProbe+Rect'
+        [void][BandProbe]::GetWindowRect($top,[ref]$before)
+        $record.TabViewport=@{DPI=$state.SessionDPI;Before=@($before.Left,$before.Top,$before.Right,$before.Bottom);Screen=@([BandProbe]::GetSystemMetrics(0),[BandProbe]::GetSystemMetrics(1));Maximized=$false}
+        if($state.SessionDPI -eq 192){
+            [void][BandProbe]::ShowWindow($top,3)
+            Start-Sleep -Seconds 3
+            ActivateTestExplorer $top
+            Require ([BandProbe]::IsZoomed($top)) 'High-DPI tab viewport did not maximize'
+        }
+        $after=New-Object 'BandProbe+Rect'
+        [void][BandProbe]::GetWindowRect($top,[ref]$after)
+        $record.TabViewport.After=@($after.Left,$after.Top,$after.Right,$after.Bottom)
+        $record.TabViewport.Maximized=[BandProbe]::IsZoomed($top)
+        Publish 'TAB_VIEWPORT_RECORDED'
         SetActiveTabPath $keys $top 'C:\Windows\System32'
         $a=CheckNativeTab $window $keys $top 'FIRST' 'C:\Windows\System32'
         $record.Checks+=@($a)

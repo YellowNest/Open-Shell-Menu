@@ -1,4 +1,4 @@
-name: Verify pinned 25H2 tab ownership and resize across 19 configurations
+name: Verify pinned 25H2 tab ownership with high-DPI viewport control
 
 permissions:
   contents: read
@@ -368,6 +368,9 @@ jobs:
           print('RESERVED_ROW_CYCLE_EVIDENCE',r.get('ReservedRowCycles',[]))
           if not r.get('Terminal'):
               raise AssertionError('INCOMPLETE_GUEST: stage='+str(r.get('Stage'))+' updated='+str(r.get('Updated'))+' dpi_resume='+str(r.get('DpiResumeTask')))
+          print('EARLY_ACTIVATION_EVIDENCE',r.get('ActivationTests',[]))
+          print('EARLY_TAB_SELECTIONS',r.get('TabSelections',[]))
+          print('EARLY_TAB_VIEWPORT',(r.get('Extended') or {}).get('TabViewport'))
           assert r.get('Terminal') is True and r.get('Stage')=='LAYOUT_OBSERVATION_COMPLETE',r.get('Failure')
           if os.environ['EXPECTED_OS']=='26H2':
               assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2',r['OS']
