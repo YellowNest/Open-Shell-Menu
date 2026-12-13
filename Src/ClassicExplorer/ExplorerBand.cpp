@@ -2458,6 +2458,7 @@ void CExplorerBand::ClearNativeFallback( void )
 	m_NativeFallback=NULL;
 	m_NativeFallbackHost=m_NativeFallbackView=NULL;
 	m_NativeFallbackOwnsReservation=false;
+	if (IsWindow(view)) RemoveWindowSubclass(view,NativeFallbackViewProc,(UINT_PTR)this);
 	if (band)
 	{
 		HWND child=band->GetToolbar();
@@ -2484,6 +2485,42 @@ void CExplorerBand::ClearNativeFallback( void )
 	}
 	m_NativeFallbackClearPending=false;
 	m_NativeFallbackLayoutBusy=false;
+}
+
+// A native layout pass can replace the content rectangle between timer ticks.
+LRESULT CALLBACK CExplorerBand::NativeFallbackViewProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
+{
+	CExplorerBand *band=(CExplorerBand*)uIdSubclass;
+	if (uMsg==WM_NCDESTROY)
+	{
+		RemoveWindowSubclass(hWnd,NativeFallbackViewProc,uIdSubclass);
+		if (band->m_NativeFallbackView==hWnd)
+		{
+			band->m_NativeFallbackView=NULL;
+			band->ClearNativeFallback();
+		}
+		return DefSubclassProc(hWnd,uMsg,wParam,lParam);
+	}
+	if (uMsg==WM_WINDOWPOSCHANGED && band->m_NativeFallbackView==hWnd &&
+		!band->m_NativeFallbackLayoutBusy && band->m_NativeShowRequested)
+	{
+		CComPtr<IDeskBand> keepAlive(static_cast<IDeskBand*>(band));
+		LRESULT result=DefSubclassProc(hWnd,uMsg,wParam,lParam);
+		// Let Explorer complete its own WM_SIZE/WM_MOVE handling first.
+		// Reconcile only the existing fallback, never create one from an
+		// unrelated view notification or suppress native notifications.
+		if (band->m_NativeFallback && band->m_NativeFallbackView==hWnd &&
+			!band->m_NativeFallbackLayoutBusy && band->m_NativeShowRequested)
+		{
+			HWND toolbar=band->m_NativeVisibilityToolbar;
+			if (IsWindowVisible(toolbar))
+				band->ClearNativeFallback();
+			else
+				band->LayoutNativeFallback();
+		}
+		return result;
+	}
+	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
 }
 
 // A hidden WorkerW can retain a previous nonzero rectangle after resize.
@@ -2616,6 +2653,9 @@ bool CExplorerBand::LayoutNativeFallback( void )
 		if (IntersectRect(&overlap,&bounds,&row)) return reject(20);
 	}
 	if (!current()) return reject(20);
+	// Install only on the already validated active view, on this GUI thread.
+	if (!SetWindowSubclass(view,NativeFallbackViewProc,(UINT_PTR)this,0))
+		return reject(23);
 	// Publish ownership before SetWindowPos, which can reenter ShowDW.
 	m_NativeFallbackOwnsReservation=owns;
 	m_NativeFallbackOriginal=original;

@@ -251,6 +251,7 @@ protected:
 	bool m_NativeFallbackLayoutBusy=false;
 	bool m_NativeFallbackClearPending=false;
 	bool LayoutNativeFallback( void );
+	static LRESULT CALLBACK NativeFallbackViewProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData );
 	void ClearNativeFallback( void );
 	HWND m_RebarWindow, m_RebarParent;
 	void StopNativeVisibilityProbe( void );

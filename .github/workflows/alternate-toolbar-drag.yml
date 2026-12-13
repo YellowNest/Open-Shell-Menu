@@ -1,4 +1,4 @@
-name: Verify native recovery and explicit tab selection
+name: Verify synchronous 25H2 fallback view reconciliation
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/native-25h2-tab-selection-validation
+      - research/native-25h2-view-reconcile
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -15,7 +15,53 @@ on:
   workflow_dispatch:
 
 jobs:
+  build-candidate:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify clean production tree
+        shell: bash
+        run: |
+          git diff --exit-code 971bca0c968f3ba5af3232600d9698d4ff122d23 HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBand.cpp' ':(exclude)Src/ClassicExplorer/ExplorerBand.h'
+      - name: Prepare build version
+        shell: pwsh
+        run: |
+          $tag = git describe --tags --abbrev=0
+          if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
+          $v = [version]$tag.Substring(1)
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-viewreconcile" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Build binaries
+        shell: cmd
+        run: Src\Setup\BuildBinaries.bat
+      - name: Build installers
+        shell: cmd
+        run: Src\Setup\_BuildEnglish.bat
+      - name: Build setup
+        shell: cmd
+        run: Src\Setup\BuildArchives.bat
+      - name: Record installer and source identity
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $installers=@(Get-ChildItem Src/Setup/Final/OpenShellSetup*.exe -File)
+          if($installers.Count -ne 1){throw 'Expected exactly one installer'}
+          $dir=$installers[0].Directory.FullName
+          (Get-FileHash $installers[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() | Set-Content (Join-Path $dir 'installer.sha256') -Encoding ascii
+          (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: view-reconcile-setup
+          path: |
+            Src/Setup/Final/OpenShellSetup*.exe
+            Src/Setup/Final/installer.sha256
+            Src/Setup/Final/source.sha
+          if-no-files-found: error
+          retention-days: 7
   candidate-win11:
+    needs: build-candidate
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
@@ -24,20 +70,29 @@ jobs:
         include:
           - variant: candidate
             os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 120
+            noinitial: 1
+            extended: tabs
+          - variant: candidate
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 192
+            noinitial: 1
+            extended: resize
+          - variant: candidate
+            os: 25H2
             profile: mixed
             alignment: 0
             movable: 1
             dark: 0
             dpi: 96
-            noinitial: 1
-            extended: resize
-          - variant: candidate
-            os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
             noinitial: 1
             extended: resize
           - variant: candidate
@@ -51,10 +106,19 @@ jobs:
             extended: tabs
           - variant: candidate
             os: 25H2
-            profile: separator
+            profile: labels
             alignment: 0
             movable: 1
             dark: 1
+            dpi: 120
+            noinitial: 1
+            extended: resize
+          - variant: candidate
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 1
+            dark: 0
             dpi: 192
             noinitial: 1
             extended: tabs
@@ -69,29 +133,38 @@ jobs:
             extended: tabs
           - variant: candidate
             os: 25H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 25H2
             profile: dropdown
             alignment: 0
             movable: 1
-            dark: 1
+            dark: 0
             dpi: 144
             noinitial: 0
             extended: resize
           - variant: candidate
             os: 25H2
+            profile: labels
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 120
+            noinitial: 0
+            extended: tabs
+          - variant: candidate
+            os: 25H2
             profile: separator
             alignment: 0
             movable: 1
-            dark: 0
+            dark: 1
             dpi: 192
+            noinitial: 0
+            extended: resize
+          - variant: candidate
+            os: 25H2
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 96
             noinitial: 0
             extended: resize
     steps:
@@ -109,21 +182,9 @@ jobs:
           cp .github/tests/alternate-toolbar-drag-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
           export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
-      - name: Verify pinned production source and installer artifact
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          expected=1139f5ebfd53d1c58b08fc53e8e2e01001cfb881
-          git diff --exit-code "$expected" HEAD -- Src/
-          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16669097788 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx "$expected sha256:2e0944780edec355273c7e3cc867ed7e85cd4806c0607c523c9dfec633ff7f54 false"
       - uses: actions/download-artifact@v8
         with:
-          name: statusbar-layout-setup
-          repository: YellowNest/Open-Shell-Menu
-          run-id: 49096702439
-          github-token: ${{ github.token }}
+          name: view-reconcile-setup
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run layout observation without assuming a specific toolbar host
         shell: bash
@@ -147,7 +208,7 @@ jobs:
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
           if [[ "$EXPECTED_VARIANT" == "candidate" ]]; then
-            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "1139f5ebfd53d1c58b08fc53e8e2e01001cfb881"
+            test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$GITHUB_SHA"
             expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
             test "$actual" = "$expected"
           fi
