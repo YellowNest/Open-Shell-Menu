@@ -249,6 +249,10 @@ protected:
 	RECT m_NativeFallbackOriginal={}, m_NativeFallbackReserved={};
 	bool m_NativeFallbackOwnsReservation=false;
 	bool m_NativeFallbackLayoutBusy=false;
+	DWORD m_NativeBandId=0;
+	bool m_NativeBandIdValid=false;
+	bool m_NativeRelayoutAttempted=false;
+	void RequestNativeBandRelayout( void );
 	bool LayoutNativeFallback( void );
 	void ClearNativeFallback( void );
 	HWND m_RebarWindow, m_RebarParent;

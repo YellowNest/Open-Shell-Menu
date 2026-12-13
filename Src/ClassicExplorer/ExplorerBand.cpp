@@ -2328,6 +2328,11 @@ STDMETHODIMP CExplorerBand::GetBandInfo( DWORD dwBandID, DWORD dwViewMode, DESKB
 				pdbi->dwModeFlags|=DBIMF_USECHEVRON;
 		}
 	}
+	if (pdbi)
+	{
+		m_NativeBandId=dwBandID;
+		m_NativeBandIdValid=true;
+	}
 	return S_OK;
 }
 
@@ -2424,6 +2429,9 @@ STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 	{
 		m_NativeShowRequested=true;
 		m_NativeVisibilityTicks=0;
+		m_NativeRelayoutAttempted=false;
+		RemoveProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.RelayoutOutcome");
+		RemoveProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.RelayoutHR");
 		SetProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)2);
 		if (!ReconcileNativeVisibility() && m_NativeShowRequested && IsWindow(m_NativeVisibilityToolbar))
 			SetTimer(m_NativeVisibilityToolbar,(UINT_PTR)this,250,NULL);
@@ -2664,6 +2672,49 @@ bool CExplorerBand::ReconcileNativeVisibility( void )
 	return false;
 }
 
+// Ask the band's site to update only the band ID supplied by GetBandInfo.
+// Microsoft documents DBID_BANDINFOCHANGED with a VT_I4 band identifier.
+// The request is bounded to one attempt per explicit show on the 25H2 host.
+void CExplorerBand::RequestNativeBandRelayout( void )
+{
+	HWND toolbar=m_NativeVisibilityToolbar;
+	if (m_NativeRelayoutAttempted || !m_NativeBandIdValid || !m_NativeShowRequested ||
+		!IsWindow(toolbar) || m_bSynchronizingNativeVisibility)
+		return;
+	HWND rebar=GetParent(toolbar);
+	if (!Is25H2TabRebar(rebar,m_TopWindow) || !IsWindowVisible(GetParent(GetParent(rebar))))
+		return;
+	if (IsWindowVisible(toolbar)) return;
+	bool registered=false;
+	int count=(int)SendMessage(rebar,RB_GETBANDCOUNT,0,0);
+	for (int i=0;i<count;i++)
+	{
+		REBARBANDINFO info={sizeof(info),RBBIM_CHILD|RBBIM_STYLE};
+		if (SendMessage(rebar,RB_GETBANDINFO,i,(LPARAM)&info) &&
+			info.hwndChild==toolbar && !(info.fStyle&RBBS_HIDDEN))
+		{
+			registered=true;
+			break;
+		}
+	}
+	if (!registered) return;
+	m_NativeRelayoutAttempted=true;
+	CComPtr<IOleCommandTarget> target;
+	HRESULT hr=GetSite(IID_IOleCommandTarget,(void**)&target);
+	if (SUCCEEDED(hr) && target && m_NativeShowRequested && toolbar==m_NativeVisibilityToolbar)
+	{
+		CComVariant id((LONG)m_NativeBandId);
+		m_bSynchronizingNativeVisibility=true;
+		hr=target->Exec(&CGID_DeskBand,DBID_BANDINFOCHANGED,OLECMDEXECOPT_DONTPROMPTUSER,&id,NULL);
+		m_bSynchronizingNativeVisibility=false;
+	}
+	if (toolbar==m_NativeVisibilityToolbar && IsWindow(toolbar) && m_NativeShowRequested)
+	{
+		SetProp(toolbar,L"OpenShell.NativeBand25H2.RelayoutOutcome",(HANDLE)(INT_PTR)(SUCCEEDED(hr)?1:2));
+		SetProp(toolbar,L"OpenShell.NativeBand25H2.RelayoutHR",(HANDLE)(ULONG_PTR)(DWORD)hr);
+	}
+}
+
 LRESULT CALLBACK CExplorerBand::NativeVisibilityProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
 {
 	CExplorerBand *band=(CExplorerBand*)uIdSubclass;
@@ -2684,8 +2735,12 @@ LRESULT CALLBACK CExplorerBand::NativeVisibilityProc( HWND hWnd, UINT uMsg, WPAR
 		{
 			if (IsWindow(hWnd) && band->m_NativeShowRequested)
 			{
-				SetProp(hWnd,L"OpenShell.NativeBand25H2.State",(HANDLE)6);
-				band->LayoutNativeFallback();
+				band->RequestNativeBandRelayout();
+				if (band->m_NativeShowRequested && hWnd==band->m_NativeVisibilityToolbar && IsWindow(hWnd))
+				{
+					SetProp(hWnd,L"OpenShell.NativeBand25H2.State",(HANDLE)6);
+					band->LayoutNativeFallback();
+				}
 				band->m_NativeVisibilityTicks=8;
 			}
 			else
@@ -2699,6 +2754,8 @@ LRESULT CALLBACK CExplorerBand::NativeVisibilityProc( HWND hWnd, UINT uMsg, WPAR
 		RemoveProp(hWnd,L"OpenShell.NativeBand25H2");
 		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.State");
 		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.FallbackReason");
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.RelayoutOutcome");
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.RelayoutHR");
 		RemoveWindowSubclass(hWnd,NativeVisibilityProc,uIdSubclass);
 		if (band->m_NativeVisibilityToolbar==hWnd)
 		{
@@ -2716,6 +2773,8 @@ void CExplorerBand::StopNativeVisibilityProbe( void )
 	m_NativeVisibilityToolbar=NULL;
 	m_NativeShowRequested=false;
 	m_NativeVisibilityTicks=0;
+	m_NativeBandIdValid=false;
+	m_NativeRelayoutAttempted=false;
 	ClearNativeFallback();
 	if (IsWindow(toolbar))
 	{
@@ -2724,6 +2783,8 @@ void CExplorerBand::StopNativeVisibilityProbe( void )
 		RemoveProp(toolbar,L"OpenShell.NativeBand25H2");
 		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.State");
 		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.FallbackReason");
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.RelayoutOutcome");
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.RelayoutHR");
 	}
 }
 

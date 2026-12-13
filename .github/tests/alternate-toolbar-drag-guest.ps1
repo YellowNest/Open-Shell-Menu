@@ -98,6 +98,8 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
             $child.NativeOwnership=$ownership
             $child.FallbackReason=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.FallbackReason').ToInt64()
             $child.ReservationMode=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.Reservation').ToInt64()
+            $child.RelayoutOutcome=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.RelayoutOutcome').ToInt64()
+            $child.RelayoutHR=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.RelayoutHR').ToInt64()
             $child.NativeState=[BandProbe]::GetProp($hwnd,'OpenShell.NativeBand25H2.State').ToInt64()
             $chain=@()
             $ancestor=$hwnd
