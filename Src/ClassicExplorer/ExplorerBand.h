@@ -12,6 +12,7 @@
 
 class CBandWindow: public CWindowImpl<CBandWindow>
 {
+	friend class CExplorerBand;
 public:
 
 	enum
@@ -210,6 +211,8 @@ public:
 
 	void FinalRelease()
 	{
+		StopNativeVisibilityProbe();
+		DetachRebarSubclasses();
 	}
 
 public:
@@ -237,6 +240,23 @@ public:
 protected:
 	bool m_bSubclassRebar; // the rebar needs subclassing
 	bool m_bSubclassedRebar; // the rebar is subclassed
+	bool m_bSynchronizingNativeVisibility; // guard reentrant native visibility notifications
+	bool m_NativeShowRequested;
+	int m_NativeVisibilityTicks;
+	HWND m_NativeVisibilityToolbar;
+	CBandWindow *m_NativeFallback=NULL;
+	HWND m_NativeFallbackHost=NULL, m_NativeFallbackView=NULL;
+	RECT m_NativeFallbackOriginal={}, m_NativeFallbackReserved={};
+	bool m_NativeFallbackOwnsReservation=false;
+	bool m_NativeFallbackLayoutBusy=false;
+	bool m_NativeFallbackClearPending=false;
+	bool LayoutNativeFallback( void );
+	void ClearNativeFallback( void );
+	HWND m_RebarWindow, m_RebarParent;
+	void StopNativeVisibilityProbe( void );
+	void DetachRebarSubclasses( void );
+	bool ReconcileNativeVisibility( void );
+	static LRESULT CALLBACK NativeVisibilityProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData );
 	bool m_bBandNewLine; // our band is on a new line (has RBBS_BREAK style)
 	bool m_bHandleSetInfo; // mess with the RB_SETBANDINFO message
 	CBandWindow m_BandWindow;

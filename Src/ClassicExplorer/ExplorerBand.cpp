@@ -2160,6 +2160,11 @@ CExplorerBand::CExplorerBand( void )
 {
 	m_bSubclassRebar=GetWinVersion()>=WIN_VER_WIN7;
 	m_bSubclassedRebar=false;
+	m_bSynchronizingNativeVisibility=false;
+	m_NativeShowRequested=false;
+	m_NativeVisibilityTicks=0;
+	m_NativeVisibilityToolbar=NULL;
+	m_RebarWindow=m_RebarParent=NULL;
 	m_TopWindow=NULL;
 }
 
@@ -2255,9 +2260,8 @@ STDMETHODIMP CExplorerBand::GetBandInfo( DWORD dwBandID, DWORD dwViewMode, DESKB
 	if (!m_bSubclassedRebar)
 	{
 		HWND rebar=GetParent(m_BandWindow.GetToolbar());
-		wchar_t className[256];
-		GetClassName(rebar,className,_countof(className));
-		if (_wcsicmp(className,REBARCLASSNAME)==0)
+		wchar_t className[256]={};
+		if (GetClassName(rebar,className,_countof(className)) && _wcsicmp(className,REBARCLASSNAME)==0)
 		{
 			if (m_bSubclassRebar)
 			{
@@ -2270,17 +2274,21 @@ STDMETHODIMP CExplorerBand::GetBandInfo( DWORD dwBandID, DWORD dwViewMode, DESKB
 						m_bBandNewLine=NewLine!=0;
 				}
 
-				SetWindowSubclass(rebar,RebarSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.GetToolbar());
+				if (SetWindowSubclass(rebar,RebarSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.GetToolbar()))
+					m_RebarWindow=rebar;
 			}
-			SetWindowSubclass(GetParent(rebar),ParentSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.m_hWnd);
-			m_bSubclassedRebar=true;
+			HWND parent=GetParent(rebar);
+			if (SetWindowSubclass(parent,ParentSubclassProc,(UINT_PTR)this,(DWORD_PTR)m_BandWindow.m_hWnd))
+				m_RebarParent=parent;
+			m_bSubclassedRebar=(m_RebarWindow!=NULL || m_RebarParent!=NULL);
 		}
 	}
-	RECT rc;
-	SendMessage(m_BandWindow.GetToolbar(),TB_GETITEMRECT,0,(LPARAM)&rc);
+	RECT rc={};
+	HWND toolbar=m_BandWindow.GetToolbar();
+	int count=IsWindow(toolbar)?(int)SendMessage(toolbar,TB_BUTTONCOUNT,0,0):0;
+	if (count<=0 || !SendMessage(toolbar,TB_GETITEMRECT,0,(LPARAM)&rc)) return E_FAIL;
 	int minSize=rc.right;
-	int count=(int)SendMessage(m_BandWindow.GetToolbar(),TB_BUTTONCOUNT,0,0);
-	SendMessage(m_BandWindow.GetToolbar(),TB_GETITEMRECT,count-1,(LPARAM)&rc);
+	if (!SendMessage(toolbar,TB_GETITEMRECT,count-1,(LPARAM)&rc)) return E_FAIL;
 	bool bChevron=GetSettingBool(L"ResizeableToolbar");
 
 	if (pdbi)
@@ -2350,8 +2358,37 @@ STDMETHODIMP CExplorerBand::ResizeBorderDW( const RECT* prcBorder, IUnknown* pun
 	return E_NOTIMPL;
 }
 
+// Limit native visibility reconciliation to the tab-hosted 25H2 rebar.
+// Never alter another band's state or force visibility without a ShowDW request.
+static bool Is25H2TabRebar( HWND rebar, HWND top )
+{
+	if (!IsWindow(rebar) || GetAncestor(rebar,GA_ROOT)!=top ||
+		GetWindowThreadProcessId(rebar,NULL)!=GetCurrentThreadId())
+		return false;
+	wchar_t name[128]={};
+	if (!GetClassName(rebar,name,_countof(name)) || _wcsicmp(name,REBARCLASSNAME)!=0)
+		return false;
+	HWND worker=GetParent(rebar);
+	if (!GetClassName(worker,name,_countof(name)) || _wcsicmp(name,L"WorkerW")!=0)
+		return false;
+	HWND tab=GetParent(worker);
+	if (!GetClassName(tab,name,_countof(name)) || _wcsicmp(name,L"ShellTabWindowClass")!=0)
+		return false;
+	typedef LONG (WINAPI *GetVersionProc)(OSVERSIONINFOW *);
+	GetVersionProc getVersion=(GetVersionProc)GetProcAddress(GetModuleHandle(L"ntdll.dll"),"RtlGetVersion");
+	OSVERSIONINFOW version={sizeof(version)};
+	return getVersion && getVersion(&version)==0 && version.dwBuildNumber==26200;
+}
+
 STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 {
+	if (!fShow && m_NativeVisibilityToolbar)
+	{
+		m_NativeShowRequested=false;
+		KillTimer(m_NativeVisibilityToolbar,(UINT_PTR)this);
+		ClearNativeFallback();
+		SetProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)5);
+	}
 	if (m_bSubclassRebar && m_bSubclassedRebar)
 	{
 		// on Windows 7 get the current RBBS_BREAK state and save it in the registry to be restored later
@@ -2381,7 +2418,352 @@ STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 	}
 	else
 		ShowWindow(m_BandWindow.GetToolbar(),fShow?SW_SHOW:SW_HIDE);
+	// The native container may insert the toolbar after ShowDW returns.
+	// Retry only a bounded explicit show request, never a hidden or detached band.
+	if (fShow && m_NativeVisibilityToolbar && !m_bSynchronizingNativeVisibility)
+	{
+		m_NativeShowRequested=true;
+		m_NativeVisibilityTicks=0;
+		SetProp(m_NativeVisibilityToolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)2);
+		if (!ReconcileNativeVisibility() && m_NativeShowRequested && IsWindow(m_NativeVisibilityToolbar))
+			SetTimer(m_NativeVisibilityToolbar,(UINT_PTR)this,250,NULL);
+	}
 	return S_OK;
+}
+
+// The marker identifies this exact native toolbar after Explorer reparents it.
+// It is research-only evidence, not a pointer or a substitute for hit testing.
+static bool IsNativeVisibilityResearchBuild( void )
+{
+	typedef LONG (WINAPI *GetVersionProc)(OSVERSIONINFOW *);
+	GetVersionProc getVersion=(GetVersionProc)GetProcAddress(GetModuleHandle(L"ntdll.dll"),"RtlGetVersion");
+	OSVERSIONINFOW version={sizeof(version)};
+	return getVersion && getVersion(&version)==0 && version.dwBuildNumber==26200;
+}
+
+// Restore only a rectangle actually reserved by this instance, and only
+// when Explorer has not replaced that rectangle in the meantime.
+void CExplorerBand::ClearNativeFallback( void )
+{
+	if (m_NativeFallbackLayoutBusy)
+	{
+		m_NativeFallbackClearPending=true;
+		return;
+	}
+	m_NativeFallbackLayoutBusy=true;
+	CBandWindow *band=m_NativeFallback;
+	HWND host=m_NativeFallbackHost, view=m_NativeFallbackView;
+	RECT original=m_NativeFallbackOriginal, reserved=m_NativeFallbackReserved;
+	bool ownsReservation=m_NativeFallbackOwnsReservation;
+	m_NativeFallback=NULL;
+	m_NativeFallbackHost=m_NativeFallbackView=NULL;
+	m_NativeFallbackOwnsReservation=false;
+	if (band)
+	{
+		HWND child=band->GetToolbar();
+		if (IsWindow(child) && GetParent(child)==band->m_hWnd)
+		{
+			RemoveProp(child,L"OpenShell.NativeBand25H2");
+			RemoveProp(child,L"OpenShell.NativeBand25H2.State");
+			RemoveProp(child,L"OpenShell.NativeBand25H2.Reservation");
+		}
+		if (band->IsWindow()) band->DestroyWindow();
+		band->Clear();
+		delete band;
+	}
+	RECT rc={}, client={};
+	if (ownsReservation && IsWindow(host) && IsWindow(view) && GetParent(view)==host &&
+		GetWindowThreadProcessId(view,NULL)==GetCurrentThreadId() &&
+		GetClientRect(host,&client) && original.right==client.right &&
+		original.bottom<=client.bottom && GetWindowRect(view,&rc))
+	{
+		MapWindowPoints(NULL,host,(POINT*)&rc,2);
+		if (EqualRect(&rc,&reserved))
+			SetWindowPos(view,NULL,original.left,original.top,original.right-original.left,
+				original.bottom-original.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOSENDCHANGING);
+	}
+	m_NativeFallbackClearPending=false;
+	m_NativeFallbackLayoutBusy=false;
+}
+
+// A hidden WorkerW can retain a previous nonzero rectangle after resize.
+// The native host stays untouched. Reserve space only if the active shell
+// view starts at the top; otherwise borrow an already allocated empty row.
+bool CExplorerBand::LayoutNativeFallback( void )
+{
+	HWND toolbar=m_NativeVisibilityToolbar;
+	if (m_NativeFallbackLayoutBusy) return false;
+	struct LayoutGuard
+	{
+		CExplorerBand *owner;
+		LayoutGuard(CExplorerBand *value):owner(value)
+		{
+			owner->m_NativeFallbackLayoutBusy=true;
+		}
+		~LayoutGuard()
+		{
+			owner->m_NativeFallbackLayoutBusy=false;
+			if (owner->m_NativeFallbackClearPending)
+				owner->ClearNativeFallback();
+		}
+	} guard(this);
+	auto current=[&]()->bool
+	{
+		return m_NativeShowRequested && !m_NativeFallbackClearPending &&
+			toolbar==m_NativeVisibilityToolbar && IsWindow(toolbar);
+	};
+	auto reject=[&](int reason)->bool
+	{
+		ClearNativeFallback();
+		if (toolbar==m_NativeVisibilityToolbar && IsWindow(toolbar))
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.FallbackReason",(HANDLE)(INT_PTR)reason);
+		return false;
+	};
+	if (!current() || !m_BandWindow.m_pBrowser)
+		return reject(10);
+	HWND rebar=GetParent(toolbar);
+	if (!Is25H2TabRebar(rebar,m_TopWindow))
+		return reject(11);
+	HWND worker=GetParent(rebar), host=GetParent(worker);
+	// A stale size is not evidence that the container is visible.
+	if (!IsWindowVisible(host) || IsWindowVisible(rebar) || IsWindowVisible(worker))
+		return reject(12);
+	bool registered=false;
+	int bandCount=(int)SendMessage(rebar,RB_GETBANDCOUNT,0,0);
+	for (int i=0;i<bandCount;i++)
+	{
+		REBARBANDINFO info={sizeof(info),RBBIM_CHILD|RBBIM_STYLE};
+		if (SendMessage(rebar,RB_GETBANDINFO,i,(LPARAM)&info) &&
+			info.hwndChild==toolbar && !(info.fStyle&RBBS_HIDDEN))
+		{
+			registered=true;
+			break;
+		}
+	}
+	if (!registered || !current()) return reject(13);
+	CComPtr<IShellBrowser> browser=m_BandWindow.m_pBrowser;
+	CComPtr<IWebBrowser2> webBrowser=m_pWebBrowser;
+	CComPtr<IShellView> shellView;
+	HWND actualView=NULL;
+	if (FAILED(browser->QueryActiveShellView(&shellView)) || !shellView ||
+		FAILED(shellView->GetWindow(&actualView)) || !IsWindow(actualView) || !current())
+		return reject(14);
+	HWND view=actualView;
+	while (view && view!=host && GetParent(view)!=host)
+		view=GetParent(view);
+	wchar_t name[128]={};
+	if (!view || view==host || !GetClassName(view,name,_countof(name)) ||
+		_wcsicmp(name,L"DUIViewWndClassName")!=0 || !IsWindowVisible(view) ||
+		GetWindowThreadProcessId(view,NULL)!=GetCurrentThreadId())
+		return reject(15);
+	if (m_NativeFallback && (m_NativeFallbackHost!=host || m_NativeFallbackView!=view ||
+		!m_NativeFallback->IsWindow()))
+		return reject(16);
+	RECT rc={}, client={};
+	if (!GetWindowRect(view,&rc) || !GetClientRect(host,&client)) return reject(16);
+	MapWindowPoints(NULL,host,(POINT*)&rc,2);
+	if (rc.left!=0 || rc.top<0 || rc.right!=client.right ||
+		rc.bottom>client.bottom || rc.bottom-rc.top<100)
+		return reject(17);
+	CBandWindow *band=m_NativeFallback;
+	if (!band)
+	{
+		band=new CBandWindow;
+		m_NativeFallback=band;
+		m_NativeFallbackHost=host;
+		m_NativeFallbackView=view;
+		band->SetBrowsers(browser,webBrowser);
+		band->Create(host,NULL,NULL,WS_CHILD|WS_CLIPSIBLINGS|WS_CLIPCHILDREN);
+	}
+	if (!current() || !band->IsWindow()) return reject(18);
+	HWND child=band->GetToolbar();
+	RECT item={}, nativeRect={}, rebarRect={};
+	int count=IsWindow(child)?(int)::SendMessage(child,TB_BUTTONCOUNT,0,0):0;
+	if (count<=0 || !::SendMessage(child,TB_GETITEMRECT,count-1,(LPARAM)&item) ||
+		item.bottom<=0 || item.bottom>=(rc.bottom-rc.top)/2 || !current())
+		return reject(18);
+	int height=item.bottom+1;
+	RECT original=rc, reserved=rc;
+	// Never reinterpret our own unchanged reservation as Explorer's row.
+	bool retained=m_NativeFallbackOwnsReservation && EqualRect(&rc,&m_NativeFallbackReserved);
+	bool owns=retained || rc.top==0;
+	if (retained)
+	{
+		original=m_NativeFallbackOriginal;
+		if (rc.top<height) return reject(19);
+		height=rc.top;
+	}
+	else if (!owns)
+	{
+		if (!GetWindowRect(toolbar,&nativeRect) || !GetWindowRect(rebar,&rebarRect) ||
+			rc.top<height || rc.top>height+8 ||
+			rc.top>rebarRect.bottom-rebarRect.top+2 ||
+			nativeRect.bottom-nativeRect.top<height-1)
+			return reject(19);
+		height=rc.top;
+	}
+	else
+		reserved.top+=height;
+
+	// Check the full candidate row before changing any content geometry.
+	// An unrelated visible sibling must never be covered by the fallback.
+	for (HWND other=::GetWindow(host,GW_CHILD);other;other=::GetWindow(other,GW_HWNDNEXT))
+	{
+		if (other==view || other==band->m_hWnd || !IsWindowVisible(other)) continue;
+		RECT bounds={}, overlap={}, row={0,0,rc.right,height};
+		if (!GetWindowRect(other,&bounds)) return reject(20);
+		MapWindowPoints(NULL,host,(POINT*)&bounds,2);
+		if (IntersectRect(&overlap,&bounds,&row)) return reject(20);
+	}
+	if (!current()) return reject(20);
+	// Publish ownership before SetWindowPos, which can reenter ShowDW.
+	m_NativeFallbackOwnsReservation=owns;
+	m_NativeFallbackOriginal=original;
+	m_NativeFallbackReserved=reserved;
+	if (owns && !retained)
+	{
+		// The supplied rectangle already excludes the native status bar.
+		// Avoid a second WM_WINDOWPOSCHANGING layout adjustment; retain the
+		// normal WM_WINDOWPOSCHANGED/WM_SIZE notification and verify the result.
+		if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,
+			rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOSENDCHANGING) || !current())
+			return reject(21);
+	}
+	// Re-read the view: Explorer may have constrained the proposed rectangle.
+	RECT actual={};
+	if (!GetWindowRect(view,&actual)) return reject(21);
+	MapWindowPoints(NULL,host,(POINT*)&actual,2);
+	if (!EqualRect(&actual,&reserved)) return reject(21);
+
+	RECT bandRect={}, childRect={};
+	if (GetWindowRect(band->m_hWnd,&bandRect) && GetWindowRect(child,&childRect))
+	{
+		MapWindowPoints(NULL,host,(POINT*)&bandRect,2);
+		MapWindowPoints(NULL,band->m_hWnd,(POINT*)&childRect,2);
+		RECT expectedBand={0,0,rc.right,height};
+		RECT expectedChild={0,0,rc.right,item.bottom};
+		if (EqualRect(&bandRect,&expectedBand) && EqualRect(&childRect,&expectedChild) &&
+			IsWindowVisible(child))
+		{
+			SetProp(child,L"OpenShell.NativeBand25H2.Reservation",(HANDLE)(INT_PTR)(owns?2:1));
+			return true;
+		}
+	}
+	if (!SetProp(child,L"OpenShell.NativeBand25H2",(HANDLE)2) ||
+		!SetProp(child,L"OpenShell.NativeBand25H2.State",(HANDLE)8) ||
+		!SetProp(child,L"OpenShell.NativeBand25H2.Reservation",(HANDLE)(INT_PTR)(owns?2:1)))
+		return reject(22);
+	if (!::SetWindowPos(band->m_hWnd,HWND_TOP,0,0,rc.right,height,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
+		!current() || !::SetWindowPos(child,HWND_TOP,0,0,rc.right,item.bottom,SWP_NOACTIVATE|SWP_SHOWWINDOW) ||
+		!current())
+		return reject(22);
+	SetProp(toolbar,L"OpenShell.NativeBand25H2.FallbackReason",(HANDLE)(INT_PTR)(owns?2:1));
+	band->UpdateToolbar();
+	if (current()) RedrawWindow(view,NULL,NULL,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+	return current();
+}
+
+bool CExplorerBand::ReconcileNativeVisibility( void )
+{
+	HWND toolbar=m_NativeVisibilityToolbar;
+	if (!m_NativeShowRequested || m_bSynchronizingNativeVisibility ||
+		!IsWindow(toolbar) || toolbar!=m_BandWindow.GetToolbar())
+		return false;
+	HWND rebar=GetParent(toolbar);
+	if (!Is25H2TabRebar(rebar,m_TopWindow)) return false;
+	int count=(int)SendMessage(rebar,RB_GETBANDCOUNT,0,0);
+	for (int i=0;i<count;i++)
+	{
+		REBARBANDINFO info={sizeof(info),RBBIM_STYLE|RBBIM_CHILD};
+		if (!SendMessage(rebar,RB_GETBANDINFO,i,(LPARAM)&info) || info.hwndChild!=toolbar)
+			continue;
+		if (info.fStyle&RBBS_HIDDEN)
+		{
+			m_bSynchronizingNativeVisibility=true;
+			BOOL shown=(BOOL)SendMessage(rebar,RB_SHOWBAND,i,TRUE);
+			m_bSynchronizingNativeVisibility=false;
+			if (!m_NativeShowRequested || !IsWindow(toolbar) || toolbar!=m_NativeVisibilityToolbar)
+				return false;
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)(INT_PTR)(shown?4:7));
+			if (!shown) return false;
+		}
+		else
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)3);
+		RECT rc={};
+		return IsWindowVisible(toolbar) && GetWindowRect(toolbar,&rc) && rc.right>rc.left && rc.bottom>rc.top;
+	}
+	return false;
+}
+
+LRESULT CALLBACK CExplorerBand::NativeVisibilityProc( HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam, UINT_PTR uIdSubclass, DWORD_PTR dwRefData )
+{
+	CExplorerBand *band=(CExplorerBand*)uIdSubclass;
+	if (uMsg==WM_TIMER && wParam==uIdSubclass)
+	{
+		CComPtr<IDeskBand> keepAlive(static_cast<IDeskBand*>(band));
+		if (!band->m_NativeShowRequested || hWnd!=band->m_NativeVisibilityToolbar)
+		{
+			band->ClearNativeFallback();
+			KillTimer(hWnd,uIdSubclass);
+		}
+		else if (band->ReconcileNativeVisibility())
+		{
+			band->ClearNativeFallback();
+			KillTimer(hWnd,uIdSubclass);
+		}
+		else if (++band->m_NativeVisibilityTicks>=8)
+		{
+			if (IsWindow(hWnd) && band->m_NativeShowRequested)
+			{
+				SetProp(hWnd,L"OpenShell.NativeBand25H2.State",(HANDLE)6);
+				band->LayoutNativeFallback();
+				band->m_NativeVisibilityTicks=8;
+			}
+			else
+				KillTimer(hWnd,uIdSubclass);
+		}
+		return 0;
+	}
+	if (uMsg==WM_NCDESTROY)
+	{
+		KillTimer(hWnd,uIdSubclass);
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2");
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.State");
+		RemoveProp(hWnd,L"OpenShell.NativeBand25H2.FallbackReason");
+		RemoveWindowSubclass(hWnd,NativeVisibilityProc,uIdSubclass);
+		if (band->m_NativeVisibilityToolbar==hWnd)
+		{
+			band->m_NativeVisibilityToolbar=NULL;
+			band->m_NativeShowRequested=false;
+			band->ClearNativeFallback();
+		}
+	}
+	return DefSubclassProc(hWnd,uMsg,wParam,lParam);
+}
+
+void CExplorerBand::StopNativeVisibilityProbe( void )
+{
+	HWND toolbar=m_NativeVisibilityToolbar;
+	m_NativeVisibilityToolbar=NULL;
+	m_NativeShowRequested=false;
+	m_NativeVisibilityTicks=0;
+	ClearNativeFallback();
+	if (IsWindow(toolbar))
+	{
+		KillTimer(toolbar,(UINT_PTR)this);
+		RemoveWindowSubclass(toolbar,NativeVisibilityProc,(UINT_PTR)this);
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2");
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.State");
+		RemoveProp(toolbar,L"OpenShell.NativeBand25H2.FallbackReason");
+	}
+}
+
+void CExplorerBand::DetachRebarSubclasses( void )
+{
+	if (IsWindow(m_RebarWindow)) RemoveWindowSubclass(m_RebarWindow,RebarSubclassProc,(UINT_PTR)this);
+	if (IsWindow(m_RebarParent)) RemoveWindowSubclass(m_RebarParent,ParentSubclassProc,(UINT_PTR)this);
+	m_RebarWindow=m_RebarParent=NULL;
+	m_bSubclassedRebar=false;
 }
 
 // IObjectWithSite
@@ -2389,17 +2771,12 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 {
 	IObjectWithSiteImpl<CExplorerBand>::SetSite(pUnkSite);
 
+	// Detach callbacks while their handles and owning object are still valid.
+	StopNativeVisibilityProbe();
+	DetachRebarSubclasses();
 	if (m_BandWindow.IsWindow())
 		m_BandWindow.DestroyWindow();
 	m_BandWindow.Clear();
-	if (m_bSubclassedRebar)
-	{
-		HWND hwnd=GetParent(m_BandWindow.GetToolbar());
-		if (m_bSubclassRebar)
-			RemoveWindowSubclass(hwnd,RebarSubclassProc,(UINT_PTR)this);
-		RemoveWindowSubclass(GetParent(hwnd),ParentSubclassProc,(UINT_PTR)this);
-	}
-	m_bSubclassedRebar=false;
 	m_bHandleSetInfo=true;
 
 	if (m_pWebBrowser && m_dwEventCookie!=0xFEFEFEFE)
@@ -2433,6 +2810,15 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 		if (!m_BandWindow.IsWindow())
 			return E_FAIL;
 
+		HWND toolbar=m_BandWindow.GetToolbar();
+		if (IsNativeVisibilityResearchBuild() && IsWindow(toolbar) &&
+			SetWindowSubclass(toolbar,NativeVisibilityProc,(UINT_PTR)this,0))
+		{
+			m_NativeVisibilityToolbar=toolbar;
+			SetProp(toolbar,L"OpenShell.NativeBand25H2",(HANDLE)1);
+			SetProp(toolbar,L"OpenShell.NativeBand25H2.State",(HANDLE)1);
+		}
+
 		CComQIPtr<IServiceProvider> pProvider=pUnkSite;
 
 		if (pProvider)
@@ -2464,6 +2850,7 @@ STDMETHODIMP CExplorerBand::OnNavigateComplete( IDispatch *pDisp, VARIANT *URL )
 {
 	// this is called when the current folder changes. disable the Up button if this is the desktop folder
 	m_BandWindow.UpdateToolbar();
+	if (m_NativeFallback && !m_NativeFallbackLayoutBusy && m_NativeFallback->IsWindow()) m_NativeFallback->UpdateToolbar();
 	return S_OK;
 }
 
@@ -2472,10 +2859,12 @@ STDMETHODIMP CExplorerBand::OnCommandStateChange( long Command, VARIANT_BOOL Ena
 	if (Command==CSC_NAVIGATEFORWARD)
 	{
 		m_BandWindow.EnableButton(CBandWindow::ID_GOFORWARD,Enable?true:false);
+		if (m_NativeFallback && !m_NativeFallbackLayoutBusy && m_NativeFallback->IsWindow()) m_NativeFallback->EnableButton(CBandWindow::ID_GOFORWARD,Enable?true:false);
 	}
 	if (Command==CSC_NAVIGATEBACK)
 	{
 		m_BandWindow.EnableButton(CBandWindow::ID_GOBACK,Enable?true:false);
+		if (m_NativeFallback && !m_NativeFallbackLayoutBusy && m_NativeFallback->IsWindow()) m_NativeFallback->EnableButton(CBandWindow::ID_GOBACK,Enable?true:false);
 	}
 	return S_OK;
 }
