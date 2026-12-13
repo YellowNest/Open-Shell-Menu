@@ -125,7 +125,7 @@ function ActivateTestExplorer([IntPtr]$top) {
         $cls=[Text.StringBuilder]::new(256)
         [void][BandProbe]::GetClassName($top,$cls,256)
         Require ($cls.ToString() -eq 'CabinetWClass' -and [BandProbe]::GetAncestor($top,2) -eq $top) 'Invalid Explorer activation target'
-        for($attempt=0;$attempt -lt 4 -and [BandProbe]::GetForegroundWindow() -ne $top;$attempt++){
+        for($attempt=0;$attempt -lt 8 -and [BandProbe]::GetForegroundWindow() -ne $top;$attempt++){
             Require ([BandProbe]::IsWindow($top) -and [BandProbe]::IsWindowVisible($top)) 'Explorer activation target disappeared'
             $step=[ordered]@{Attempt=$attempt+1;Before=[BandProbe]::GetForegroundWindow().ToInt64()}
             $step.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
@@ -833,6 +833,23 @@ function CheckNativeTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expec
     }catch{$record.Error=$_.Exception.Message}
     return $record
 }
+# Observe delayed native band creation without forcing ShowBrowserBar or changing
+# selection. Keep the initial failure and every subsequent observation.
+function WaitNativeTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expected) {
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $attempts=@()
+    do {
+        $check=CheckNativeTab $window $keys $top $label $expected
+        $attempts+=@([ordered]@{ElapsedMs=$clock.ElapsedMilliseconds;Observation=$check})
+        if($check.Passed){break}
+        if($clock.ElapsedMilliseconds -ge 10000){break}
+        Start-Sleep -Milliseconds 500
+    }while($true)
+    if(-not $state.Contains('NativeTabReadiness')){$state.NativeTabReadiness=@()}
+    $state.NativeTabReadiness+=@([ordered]@{Label=$label;Expected=$expected;Attempts=$attempts;Passed=$check.Passed})
+    Publish 'NATIVE_TAB_READINESS_RECORDED'
+    return $check
+}
 function TestNativeVisibleResize($window) {
     $record=[ordered]@{Passed=$false;Checks=@();Clicks=@();FallbackChecks=0}
     $state.Extended=$record
@@ -886,11 +903,26 @@ function SelectNativeTab($keys,[IntPtr]$top,[int]$index) {
     ActivateTestExplorer $top
     $keys.SendKeys('{ESC}')
     Start-Sleep -Milliseconds 500
-    $root=[System.Windows.Automation.AutomationElement]::FromHandle($top)
     $condition=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::TabItem)
-    $tabs=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)|Where-Object {-not $_.Current.IsOffscreen -and $_.Current.IsEnabled}|Sort-Object {$_.Current.BoundingRectangle.Left})
-    $record=[ordered]@{Index=$index;Count=$tabs.Count;Names=@($tabs|ForEach-Object {$_.Current.Name});Passed=$false}
+    $record=[ordered]@{Index=$index;Count=0;Names=@();Passed=$false;Discovery=@()}
     try {
+        # The XAML accessibility tree can be rebuilt after address navigation.
+        # Reacquire elements on each observation, preserving the exact-two check.
+        for($attempt=0;$attempt -lt 20;$attempt++){
+            Require ([BandProbe]::GetForegroundWindow() -eq $top) 'Explorer lost foreground during tab discovery'
+            try{
+                $root=[System.Windows.Automation.AutomationElement]::FromHandle($top)
+                $tabs=@($root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)|Where-Object {-not $_.Current.IsOffscreen -and $_.Current.IsEnabled}|Sort-Object {$_.Current.BoundingRectangle.Left})
+                $record.Count=$tabs.Count
+                $record.Names=@($tabs|ForEach-Object {$_.Current.Name})
+                $record.Discovery+=@(@{Attempt=$attempt+1;Count=$record.Count;Names=$record.Names})
+                if($tabs.Count -eq 2){break}
+            }catch [System.Windows.Automation.ElementNotAvailableException] {
+                $tabs=@()
+                $record.Discovery+=@(@{Attempt=$attempt+1;Error='UI Automation element replaced'})
+            }
+            Start-Sleep -Milliseconds 500
+        }
         Require ($tabs.Count -eq 2) 'Expected two visible Explorer tab items'
         $item=$tabs[$index]
         $selection=$null
@@ -924,7 +956,7 @@ function TestNativeTabs($window) {
         $keys.SendKeys('^t')
         Start-Sleep -Seconds 3
         SetActiveTabPath $keys $top 'C:\Users\Public'
-        $b=CheckNativeTab $window $keys $top 'SECOND' 'C:\Users\Public'
+        $b=WaitNativeTab $window $keys $top 'SECOND' 'C:\Users\Public'
         $record.Checks+=@($b)
         Require ($b.Passed -and $b.Host -ne $a.Host) 'New tab did not expose a distinct toolbar'
         SelectNativeTab $keys $top 0
