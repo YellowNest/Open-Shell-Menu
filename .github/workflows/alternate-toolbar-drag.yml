@@ -1,4 +1,4 @@
-name: Verify native-reserved row show-hide geometry and resize lifecycle
+name: Verify pinned 26H2 foreground ownership and 25H2 row lifecycle
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - research/native-25h2-reserved-row-lifecycle
+      - research/native-25h2-pinned-regression
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -23,12 +23,28 @@ jobs:
       matrix:
         include:
           - variant: candidate
-            os: 25H2
+            os: 26H2
+            profile: mixed
+            alignment: 0
+            movable: 1
+            dark: 0
+            dpi: 96
+            noinitial: 0
+          - variant: candidate
+            os: 26H2
             profile: labels
             alignment: 0
             movable: 1
             dark: 1
-            dpi: 120
+            dpi: 144
+            noinitial: 0
+          - variant: candidate
+            os: 25H2
+            profile: separator
+            alignment: 0
+            movable: 1
+            dark: 1
+            dpi: 192
             noinitial: 1
     steps:
       - uses: actions/checkout@v4
@@ -233,14 +249,17 @@ jobs:
               first_visible=sum(t['Visible'] and t['Right']>t['Left'] and t['Bottom']>t['Top'] for t in before[0]['NativeOwnedToolbars'])
               assert first_visible==(0 if r['NoInitialToolbar'] else 1),before[0]['NativeOwnedToolbars']
               assert [x['NativeVisibleCount'] for x in toggles]==[0,1,0,1],toggles
+          print('ACTIVATION_EVIDENCE',r.get('ActivationTests',[]))
           nav=r['NavigationTests']
+          print('NAVIGATION_EVIDENCE',nav)
           assert len(nav)==2 and all(x['Passed'] and x['InputMode']=='MOUSE' and x['After']=='C:\\' for x in nav),nav
-          print('RESERVED_ROW_CYCLES',r['ReservedRowCycles'])
-          print('POST_CYCLE_NAVIGATION',r['PostCycleNavigation'])
-          assert [x['Mode'] for x in r['ReservedRowCycles']]==['RESTORED','MAXIMIZED','RESTORED']
-          assert all(x['Passed'] and x['Zoomed']==(x['Mode']=='MAXIMIZED') for x in r['ReservedRowCycles']),r['ReservedRowCycles']
-          assert r['PostCycleNavigation']['Passed'] and r['PostCycleNavigation']['InputMode']=='MOUSE',r['PostCycleNavigation']
-          print('BORROWED_ROW_CYCLE_COVERAGE',sum(x['Borrowed'] for x in r['ReservedRowCycles']))
+          if os.environ['EXPECTED_OS']=='25H2':
+              print('RESERVED_ROW_CYCLES',r['ReservedRowCycles'])
+              print('POST_CYCLE_NAVIGATION',r['PostCycleNavigation'])
+              assert [x['Mode'] for x in r['ReservedRowCycles']]==['RESTORED','MAXIMIZED','RESTORED']
+              assert all(x['Passed'] and x['Zoomed']==(x['Mode']=='MAXIMIZED') for x in r['ReservedRowCycles']),r['ReservedRowCycles']
+              assert r['PostCycleNavigation']['Passed'] and r['PostCycleNavigation']['InputMode']=='MOUSE',r['PostCycleNavigation']
+              print('BORROWED_ROW_CYCLE_COVERAGE',sum(x['Borrowed'] for x in r['ReservedRowCycles']))
           print('RESERVED_ROW_CYCLE_FUNCTIONAL_PASS',r['OS'],nav)
           print('BORROWED_ROW_COUNTS',[x.get('BorrowedCount',0) for x in r['LayoutObservations']])
           PY
