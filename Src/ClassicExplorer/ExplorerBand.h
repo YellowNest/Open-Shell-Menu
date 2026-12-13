@@ -246,9 +246,8 @@ protected:
 	HWND m_NativeVisibilityToolbar;
 	CBandWindow *m_NativeFallback=NULL;
 	HWND m_NativeFallbackHost=NULL, m_NativeFallbackView=NULL;
-	RECT m_NativeFallbackOriginal={}, m_NativeFallbackReserved={};
-	bool m_NativeFallbackOwnsReservation=false;
 	bool m_NativeFallbackLayoutBusy=false;
+	bool m_NativeFallbackClearPending=false;
 	bool LayoutNativeFallback( void );
 	void ClearNativeFallback( void );
 	HWND m_RebarWindow, m_RebarParent;
