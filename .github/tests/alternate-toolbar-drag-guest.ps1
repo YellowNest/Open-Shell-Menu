@@ -119,6 +119,27 @@ function Snapshot($window,[string]$label,[bool]$resize=$false,[bool]$tab=$false)
 }
 # Explorer can open a folder without granting the caller foreground ownership.
 # Transfer foreground ownership without clicking an unrelated window.
+# Resolve only the guest's Start menu, using the ordinary Escape gesture.
+# Never send input to an unknown foreground window.
+function CloseGuestStartMenu {
+    $foreground=[BandProbe]::GetForegroundWindow()
+    if($foreground -eq [IntPtr]::Zero){return $false}
+    $name=[Text.StringBuilder]::new(256)
+    [void][BandProbe]::GetClassName($foreground,$name,256)
+    if($name.ToString() -ne 'Windows.UI.Core.CoreWindow'){return $false}
+    $owner=[uint32]0
+    [void][BandProbe]::GetWindowThreadProcessId($foreground,[ref]$owner)
+    if(-not $owner){return $false}
+    $process=Get-Process -Id $owner -ErrorAction SilentlyContinue
+    if($null -eq $process -or $process.ProcessName -ne 'StartMenuExperienceHost' -or $process.SessionId -ne $state.ScriptSession){return $false}
+    if([BandProbe]::GetForegroundWindow() -ne $foreground){return $false}
+    $keys=New-Object -ComObject WScript.Shell
+    $keys.SendKeys('{ESC}')
+    Start-Sleep -Milliseconds 750
+    if(-not $state.Contains('StartMenuDismissals')){$state.StartMenuDismissals=@()}
+    $state.StartMenuDismissals+=@{Before=$foreground.ToInt64();PID=$owner;After=[BandProbe]::GetForegroundWindow().ToInt64()}
+    return $true
+}
 function ActivateTestExplorer([IntPtr]$top) {
     $record=[ordered]@{Target=$top.ToInt64();Before=[BandProbe]::GetForegroundWindow().ToInt64();Method='FOREGROUND_HANDOFF';Passed=$false;Attempts=@()}
     try {
@@ -128,6 +149,7 @@ function ActivateTestExplorer([IntPtr]$top) {
         for($attempt=0;$attempt -lt 8 -and [BandProbe]::GetForegroundWindow() -ne $top;$attempt++){
             Require ([BandProbe]::IsWindow($top) -and [BandProbe]::IsWindowVisible($top)) 'Explorer activation target disappeared'
             $step=[ordered]@{Attempt=$attempt+1;Before=[BandProbe]::GetForegroundWindow().ToInt64()}
+            $step.StartMenuDismissed=CloseGuestStartMenu
             $step.SetForegroundResult=[BandProbe]::SetForegroundWindow($top)
             Start-Sleep -Milliseconds 500
             if([BandProbe]::GetForegroundWindow() -ne $top){
@@ -390,6 +412,18 @@ function TestUpButton($window,[string]$folder) {
         [void][BandProbe]::GetWindowThreadProcessId($root,[ref]$rootPid)
         $record.InitialHit=@{Hwnd=$hit.ToInt64();Root=$root.ToInt64();RootClass=$rootName.ToString();RootPid=$rootPid;ExplorerRoot=$top.ToInt64();Foreground=[BandProbe]::GetForegroundWindow().ToInt64()}
         if($rootPid){$record.InitialHit.Process=(Get-Process -Id $rootPid -ErrorAction SilentlyContinue).ProcessName}
+        if($hit -ne $toolbar -and $root -ne $top -and $record.InitialHit.Process -eq 'StartMenuExperienceHost'){
+            # Wait for the shell overlay to leave this point, without counting
+            # any synthetic command dispatch as a successful physical click.
+            $record.StartOverlayWait=@()
+            for($i=0;$i -lt 12;$i++){
+                $dismissed=CloseGuestStartMenu
+                Start-Sleep -Milliseconds 500
+                $hit=[BandProbe]::Hit($point.X,$point.Y)
+                $record.StartOverlayWait+=@{Attempt=$i+1;Dismissed=$dismissed;Hit=$hit.ToInt64()}
+                if($hit -eq $toolbar){break}
+            }
+        }
         if($hit -ne $toolbar -and $root -ne $top -and $rootName.ToString() -eq 'FSIAWebControlHostClass'){
             $raised=[BandProbe]::SetWindowPos($top,[IntPtr](-1),0,0,0,0,0x0013)
             $record.TemporarilyRaised=$raised
