@@ -1203,8 +1203,11 @@ public static class BandProbe {
             $shown=$state.ResizeSnapshots[-1]
             $owned=@($shown.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
             $record.Owned=$owned
+            $record.AllOwned=$shown.NativeOwnedToolbars
+            $record.HostGeometry=@($shown.Children|Where-Object {$_.Class -in @('ShellTabWindowClass','DUIViewWndClassName','WorkerW','ReBarWindow32')})
             Require ($owned.Count -eq 1) 'Expected exactly one visible owned toolbar'
             $record.Borrowed=($owned[0].NativeOwnership -eq 2 -and $owned[0].ReservationMode -eq 1)
+            $record.SelfReserved=($owned[0].NativeOwnership -eq 2 -and $owned[0].ReservationMode -eq 2)
             $shownView=@($shown.Children|Where-Object {$_.Handle -eq $view[0].Handle -and $_.Visible})
             Require ($shownView.Count -eq 1) 'Content view changed during show'
             $record.ShownView=$shownView[0]
@@ -1213,10 +1216,10 @@ public static class BandProbe {
                 $layout=@($shown.AlternateLayout|Where-Object {$_.Toolbar.Handle -eq $owned[0].Handle -and $_.FitsHost -and $_.SeparateFromContent})
                 Require ($layout.Count -eq 1) 'Fallback geometry invalid'
                 Require ($owned[0].ReservationMode -in @(1,2)) 'Reservation ownership missing'
-                if($record.Borrowed){
+                if($record.Borrowed -or $record.SelfReserved){
                     $delta=$shownView[0].Top-$view[0].Top
                     $record.RowHeight=$owned[0].Bottom-$owned[0].Top
-                    Require ($delta -ge $record.RowHeight -and $delta -le $record.RowHeight+8) 'Borrowed row displaced content more than one toolbar height'
+                    Require ($delta -ge $record.RowHeight -and $delta -le $record.RowHeight+8) 'Fallback row displaced content more than one toolbar height'
                 }
             }
             [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$false,$null)
