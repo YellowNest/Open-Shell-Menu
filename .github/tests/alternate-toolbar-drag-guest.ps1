@@ -1196,6 +1196,9 @@ public static class BandProbe {
             $view=@($baseline.Children|Where-Object {$_.Class -eq 'DUIViewWndClassName' -and $_.Parent -eq $tabHost[0].Handle -and $_.Visible})
             Require ($view.Count -eq 1) 'Expected one direct content view'
             $record.Baseline=$view[0]
+            $baselineStatus=@($baseline.Children|Where-Object {$_.Class -eq 'msctls_statusbar32' -and $_.Parent -eq $tabHost[0].Handle -and $_.Visible})
+            Require ($baselineStatus.Count -le 1) 'Ambiguous status bar'
+            $record.BaselineStatus=$baselineStatus
             Require (@($baseline.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count -eq 0) 'Toolbar visible before explicit show'
             [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
             Start-Sleep -Seconds 5
@@ -1211,7 +1214,14 @@ public static class BandProbe {
             $shownView=@($shown.Children|Where-Object {$_.Handle -eq $view[0].Handle -and $_.Visible})
             Require ($shownView.Count -eq 1) 'Content view changed during show'
             $record.ShownView=$shownView[0]
-            Require ($shownView[0].Top -ge $owned[0].Bottom -and $shownView[0].Bottom -eq $view[0].Bottom) 'Toolbar overlaps content or changes bottom edge'
+            $record.ShownStatus=@($shown.Children|Where-Object {$_.Class -eq 'msctls_statusbar32' -and $_.Parent -eq $tabHost[0].Handle -and $_.Visible})
+            Require ($shownView[0].Top -ge $owned[0].Bottom) 'Toolbar overlaps content'
+            Require ($shownView[0].Bottom -eq $view[0].Bottom) 'Content bottom edge changed'
+            Require ($record.ShownStatus.Count -eq $baselineStatus.Count) 'Status bar visibility changed'
+            if($baselineStatus.Count -eq 1){
+                $st=$record.ShownStatus[0];$old=$baselineStatus[0]
+                Require ($st.Handle -eq $old.Handle -and $st.Top -eq $old.Top -and $st.Bottom -eq $old.Bottom -and $st.Left -eq $old.Left -and $st.Right -eq $old.Right) 'Status bar rectangle changed'
+            }
             if($owned[0].NativeOwnership -eq 2){
                 $layout=@($shown.AlternateLayout|Where-Object {$_.Toolbar.Handle -eq $owned[0].Handle -and $_.FitsHost -and $_.SeparateFromContent})
                 Require ($layout.Count -eq 1) 'Fallback geometry invalid'
@@ -1222,6 +1232,10 @@ public static class BandProbe {
                     Require ($delta -ge $record.RowHeight -and $delta -le $record.RowHeight+8) 'Fallback row displaced content more than one toolbar height'
                 }
             }
+            $record.ShowPassed=$true
+        }catch{$record.ShowError=$_.Exception.Message}
+        # Always collect the hide result, including after a failed show.
+        try{
             [void]$toggleWindow.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$false,$null)
             Start-Sleep -Seconds 5
             Snapshot $toggleWindow ('CYCLE HIDE '+$mode) $true
@@ -1232,8 +1246,15 @@ public static class BandProbe {
             Require ($hiddenView.Count -eq 1) 'Content view changed during hide'
             $record.HiddenView=$hiddenView[0]
             Require ($hiddenView[0].Top -eq $view[0].Top -and $hiddenView[0].Bottom -eq $view[0].Bottom -and $hiddenView[0].Left -eq $view[0].Left -and $hiddenView[0].Right -eq $view[0].Right) 'Content rectangle not restored'
-            $record.Passed=$true
-        }catch{$record.Error=$_.Exception.Message}
+            $record.HiddenStatus=@($hidden.Children|Where-Object {$_.Class -eq 'msctls_statusbar32' -and $_.Parent -eq $tabHost[0].Handle -and $_.Visible})
+            Require ($record.HiddenStatus.Count -eq $baselineStatus.Count) 'Status bar visibility not restored'
+            if($baselineStatus.Count -eq 1){
+                $st=$record.HiddenStatus[0];$old=$baselineStatus[0]
+                Require ($st.Handle -eq $old.Handle -and $st.Top -eq $old.Top -and $st.Bottom -eq $old.Bottom -and $st.Left -eq $old.Left -and $st.Right -eq $old.Right) 'Status bar rectangle not restored'
+            }
+            $record.HidePassed=$true
+        }catch{$record.HideError=$_.Exception.Message}
+        $record.Passed=($record.ShowPassed -eq $true -and $record.HidePassed -eq $true)
         $state.ReservedRowCycles+=@($record)
         Publish 'RESERVED_ROW_CYCLE_RECORDED'
     }

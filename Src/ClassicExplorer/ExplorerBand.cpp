@@ -2480,7 +2480,7 @@ void CExplorerBand::ClearNativeFallback( void )
 		MapWindowPoints(NULL,host,(POINT*)&rc,2);
 		if (EqualRect(&rc,&reserved))
 			SetWindowPos(view,NULL,original.left,original.top,original.right-original.left,
-				original.bottom-original.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);
+				original.bottom-original.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOSENDCHANGING);
 	}
 	m_NativeFallbackClearPending=false;
 	m_NativeFallbackLayoutBusy=false;
@@ -2622,8 +2622,11 @@ bool CExplorerBand::LayoutNativeFallback( void )
 	m_NativeFallbackReserved=reserved;
 	if (owns && !retained)
 	{
+		// The supplied rectangle already excludes the native status bar.
+		// Avoid a second WM_WINDOWPOSCHANGING layout adjustment; retain the
+		// normal WM_WINDOWPOSCHANGED/WM_SIZE notification and verify the result.
 		if (!SetWindowPos(view,NULL,rc.left,reserved.top,rc.right-rc.left,
-			rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS) || !current())
+			rc.bottom-reserved.top,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS|SWP_NOSENDCHANGING) || !current())
 			return reject(21);
 	}
 	// Re-read the view: Explorer may have constrained the proposed rectangle.
