@@ -134,6 +134,27 @@ function ActivateTestExplorer([IntPtr]$top) {
                 $step.ThreadHandoff=[BandProbe]::ActivateWithInputQueue($top)
                 Start-Sleep -Milliseconds 500
             }
+            # Try real user input only on an unobstructed non-client area of
+            # the selected test window. Never dismiss or manipulate another app.
+            if([BandProbe]::GetForegroundWindow() -ne $top){
+                $bounds=New-Object 'BandProbe+Rect'
+                if([BandProbe]::GetWindowRect($top,[ref]$bounds)){
+                    foreach($offset in @(40,80,120,160)){
+                        $px=$bounds.Left+$offset
+                        $py=$bounds.Top+16
+                        $hit=[BandProbe]::Hit($px,$py)
+                        if($hit -eq [IntPtr]::Zero -or [BandProbe]::GetAncestor($hit,2) -ne $top){continue}
+                        if([BandProbe]::NonClientHit($top,$px,$py) -ne 2){continue}
+                        if([BandProbe]::SetCursorPos($px,$py) -and [BandProbe]::Hit($px,$py) -eq $hit){
+                            [BandProbe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+                            [BandProbe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+                            $step.CaptionClick=@{X=$px;Y=$py;Hit=$hit.ToInt64()}
+                            Start-Sleep -Milliseconds 500
+                            break
+                        }
+                    }
+                }
+            }
             $foreground=[BandProbe]::GetForegroundWindow()
             $name=[Text.StringBuilder]::new(256)
             [void][BandProbe]::GetClassName($foreground,$name,256)
@@ -1272,11 +1293,32 @@ public static class BandProbe {
         $registered=Get-ScheduledTask -TaskName $taskName
         $state.DpiResumeTask=@{Name=$registered.TaskName;User=$registered.Principal.UserId;LogonType=[string]$registered.Principal.LogonType;RunLevel=[string]$registered.Principal.RunLevel;State=[string]$registered.State}
         $state.ExpectedDPI | Set-Content $dpiMarker -Encoding ASCII
-        Publish 'RESTARTING_FOR_DPI'
-        Restart-Computer -Force
+        # Reboot can return QEMU to the installation DVD instead of the
+        # installed system. A fresh interactive sign-in is sufficient for DPI.
+        # Only use logoff when the disposable guest already has auto-logon.
+        $winlogon='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        $auto=Get-ItemProperty $winlogon -ErrorAction Stop
+        if([string]$auto.AutoAdminLogon -eq '1' -and [string]$auto.DefaultUserName -eq $env:USERNAME){
+            $prior=Get-ItemPropertyValue $winlogon -Name ForceAutoLogon -ErrorAction SilentlyContinue
+            @{Present=($null -ne $prior);Value=$prior} | ConvertTo-Json -Compress | Set-Content C:\OEM\issue2365-logon-restore.json -Encoding UTF8
+            Set-ItemProperty $winlogon -Name ForceAutoLogon -Value '1' -Type String
+            Publish 'SIGNING_OUT_FOR_DPI'
+            & shutdown.exe /l
+        }else{
+            Publish 'RESTARTING_FOR_DPI'
+            Restart-Computer -Force
+        }
         exit
     }
     if(Test-Path $dpiMarker){
+        $restore='C:\OEM\issue2365-logon-restore.json'
+        if(Test-Path $restore){
+            $saved=Get-Content $restore -Raw|ConvertFrom-Json
+            $winlogon='HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+            if($saved.Present){Set-ItemProperty $winlogon -Name ForceAutoLogon -Value ([string]$saved.Value) -Type String}
+            else{Remove-ItemProperty $winlogon -Name ForceAutoLogon -ErrorAction SilentlyContinue}
+            Remove-Item $restore
+        }
         $resumeTask=Get-ScheduledTask -TaskName 'OpenShellDpiRegression' -ErrorAction SilentlyContinue
         Require ($null -ne $resumeTask) 'DPI resume task missing after restart'
         $resumeInfo=Get-ScheduledTaskInfo -TaskName 'OpenShellDpiRegression'
