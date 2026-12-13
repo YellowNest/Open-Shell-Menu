@@ -777,6 +777,178 @@ function TestPositionAfterExplorerRestart {
     $record.Passed=$true
     Publish 'RESTART_POSITION_PASS'
 }
+# Screen ownership, not WS_VISIBLE alone, identifies the active tab.
+function CheckNativeTab($window,$keys,[IntPtr]$top,[string]$label,[string]$expected) {
+    $record=[ordered]@{Label=$label;Expected=$expected;Passed=$false;HostEvidence=@()}
+    try {
+        $record.Actual=ReadActiveTabPath $keys $top
+        Snapshot $window ('NATIVE TAB '+$label) $false $true
+        $sample=$state.TabSnapshots[-1]
+        $tabHosts=@($sample.Children|Where-Object {$_.Class -eq 'ShellTabWindowClass' -and $_.Parent -eq $top.ToInt64() -and $_.Visible})
+        $activeHosts=@()
+        $screenToolbars=@()
+        foreach($th in $tabHosts){
+            $views=@($sample.Children|Where-Object {$_.Class -eq 'DUIViewWndClassName' -and $_.Parent -eq $th.Handle -and $_.Visible})
+            $ev=[ordered]@{Host=$th;Views=$views;ContentHits=@();ToolbarHits=@()}
+            if($views.Count -eq 1){
+                $v=$views[0]
+                foreach($fraction in @(0.25,0.5,0.75)){
+                    $x=[int]($v.Left+($v.Right-$v.Left)*$fraction)
+                    $y=[int](($v.Top+$v.Bottom)/2)
+                    $hit=[BandProbe]::Hit($x,$y)
+                    $chain=@()
+                    for($cur=$hit;$cur -ne [IntPtr]::Zero -and $chain.Count -lt 24;$cur=[BandProbe]::GetParent($cur)){
+                        $chain+=@($cur.ToInt64())
+                    }
+                    $ev.ContentHits+=@{Hit=$hit.ToInt64();Owned=($chain -contains $th.Handle)}
+                }
+                if(@($ev.ContentHits|Where-Object {$_.Owned}).Count -eq 3){$activeHosts+=@($th)}
+            }
+            $owned=@($sample.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top -and $_.NativeAncestors.Handle -contains $th.Handle})
+            foreach($t in $owned){
+                $rect=[BandProbe]::ButtonRect([IntPtr][long]$t.Handle,0)
+                $point=[BandProbe]::ScreenPoint([IntPtr][long]$t.Handle,[int](($rect.Left+$rect.Right)/2),[int](($rect.Top+$rect.Bottom)/2))
+                $hit=[BandProbe]::Hit($point.X,$point.Y)
+                $ev.ToolbarHits+=@{Toolbar=$t;Hit=$hit.ToInt64()}
+                if($hit.ToInt64() -eq $t.Handle){$screenToolbars+=@(@{Toolbar=$t;Host=$th;Views=$views})}
+            }
+            $record.HostEvidence+=@($ev)
+        }
+        Require ($record.Actual -eq $expected) 'Unexpected active tab path'
+        Require ($activeHosts.Count -eq 1) 'No unique screen-owning content host'
+        Require ($screenToolbars.Count -eq 1) 'No unique screen-owning native toolbar'
+        $selected=$screenToolbars[0];$t=$selected.Toolbar
+        Require ($selected.Host.Handle -eq $activeHosts[0].Handle -and $selected.Views.Count -eq 1) 'Toolbar belongs to inactive tab'
+        $v=$selected.Views[0]
+        Require ($t.Top -ge $selected.Host.Top -and $t.Bottom -le $v.Top -and $t.Left -ge $selected.Host.Left -and $t.Right -le $selected.Host.Right) 'Active toolbar overlaps content or escapes host'
+        if($t.NativeOwnership -eq 2){
+            $layout=@($sample.AlternateLayout|Where-Object {$_.Toolbar.Handle -eq $t.Handle -and $_.FitsHost -and $_.SeparateFromContent})
+            Require ($layout.Count -eq 1 -and $t.ReservationMode -in @(1,2)) 'Invalid fallback geometry'
+        }
+        $record.Host=$selected.Host.Handle
+        $record.Toolbar=$t.Handle
+        $record.Wrapper=$t.Parent
+        $record.Ownership=$t.NativeOwnership
+        $record.Passed=$true
+    }catch{$record.Error=$_.Exception.Message}
+    return $record
+}
+function TestNativeVisibleResize($window) {
+    $record=[ordered]@{Passed=$false;Checks=@();Clicks=@();FallbackChecks=0}
+    $state.Extended=$record
+    $top=[IntPtr][long]$window.HWND
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $keys=New-Object -ComObject WScript.Shell
+        ActivateTestExplorer $top
+        SetActiveTabPath $keys $top 'C:\Windows'
+        [void]$window.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$false,$null)
+        Start-Sleep -Seconds 3
+        [void][BandProbe]::ShowWindow($top,3)
+        Start-Sleep -Seconds 3
+        [void]$window.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
+        Start-Sleep -Seconds 5
+        # Leave the toolbar shown throughout subsequent resize transitions.
+        foreach($mode in @('MAXIMIZED','RESTORED','MAXIMIZED','RESTORED')){
+            $cmd=if($mode -eq 'MAXIMIZED'){3}else{9}
+            [void][BandProbe]::ShowWindow($top,$cmd)
+            Start-Sleep -Seconds 5
+            $check=CheckNativeTab $window $keys $top ('VISIBLE_RESIZE_'+$mode) 'C:\Windows'
+            $check.Mode=$mode
+            $check.Zoomed=[BandProbe]::IsZoomed($top)
+            $record.Checks+=@($check)
+            Require ($check.Passed -and $check.Zoomed -eq ($mode -eq 'MAXIMIZED')) ('Visible resize failed: '+$mode)
+            if($check.Ownership -eq 2){$record.FallbackChecks++}
+            # Compare the live content bottom edge with the earlier hidden
+            # baseline at this same window state; do not infer it from toolbar height.
+            $sample=$state.TabSnapshots[-1]
+            $view=@($sample.Children|Where-Object {$_.Class -eq 'DUIViewWndClassName' -and $_.Parent -eq $check.Host -and $_.Visible})
+            $baseline=@($state.ReservedRowCycles|Where-Object {$_.Mode -eq $mode})[0]
+            Require ($view.Count -eq 1 -and $view[0].Bottom -eq $baseline.Baseline.Bottom -and $view[0].Left -eq $baseline.Baseline.Left -and $view[0].Right -eq $baseline.Baseline.Right) 'Visible resize changed content edge'
+            $status=@($sample.Children|Where-Object {$_.Class -eq 'msctls_statusbar32' -and $_.Parent -eq $check.Host -and $_.Visible})
+            Require ($status.Count -eq $baseline.BaselineStatus.Count) 'Visible resize changed status bar count'
+            if($status.Count -eq 1){$st=$status[0];$old=$baseline.BaselineStatus[0];Require ($st.Top -eq $old.Top -and $st.Bottom -eq $old.Bottom -and $st.Left -eq $old.Left -and $st.Right -eq $old.Right) 'Visible resize changed status bar geometry'}
+            Publish 'VISIBLE_RESIZE_RECORDED'
+        }
+        $record.Clicks+=@(ClickTabUp $top $record.Checks[-1])
+        Start-Sleep -Seconds 3
+        $after=CheckNativeTab $window $keys $top 'VISIBLE_RESIZE_UP' 'C:\'
+        $record.After=$after
+        Require $after.Passed 'Up after visible resize failed'
+        Require ($record.FallbackChecks -gt 0) 'No fallback exercised during visible resize'
+        $record.Passed=$true
+    }catch{$record.Error=$_.Exception.Message;$record.FailureLine=$_.InvocationInfo.ScriptLineNumber}
+    Publish 'EXTENDED_RESIZE_RECORDED'
+}
+function TestNativeTabs($window) {
+    $record=[ordered]@{Passed=$false;Checks=@();Clicks=@();ClosedHandles=@()}
+    $state.Extended=$record
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $keys=New-Object -ComObject WScript.Shell
+        $top=[IntPtr][long]$window.HWND
+        ActivateTestExplorer $top
+        SetActiveTabPath $keys $top 'C:\Windows\System32'
+        $a=CheckNativeTab $window $keys $top 'FIRST' 'C:\Windows\System32'
+        $record.Checks+=@($a)
+        Require $a.Passed 'First tab layout or path invalid'
+        $keys.SendKeys('^t')
+        Start-Sleep -Seconds 3
+        SetActiveTabPath $keys $top 'C:\Users\Public'
+        $b=CheckNativeTab $window $keys $top 'SECOND' 'C:\Users\Public'
+        $record.Checks+=@($b)
+        Require ($b.Passed -and $b.Host -ne $a.Host) 'New tab did not expose a distinct toolbar'
+        $keys.SendKeys('^{TAB}')
+        Start-Sleep -Seconds 3
+        $a2=CheckNativeTab $window $keys $top 'FIRST_AGAIN' 'C:\Windows\System32'
+        $record.Checks+=@($a2)
+        Require ($a2.Passed -and $a2.Host -eq $a.Host) 'First tab did not recover its toolbar'
+        $record.Clicks+=@(ClickTabUp $top $a2)
+        Start-Sleep -Seconds 3
+        $a3=CheckNativeTab $window $keys $top 'FIRST_UP' 'C:\Windows'
+        $record.Checks+=@($a3)
+        Require ($a3.Passed -and $a3.Host -eq $a.Host) 'First tab Up failed'
+        $keys.SendKeys('^{TAB}')
+        Start-Sleep -Seconds 3
+        $b2=CheckNativeTab $window $keys $top 'SECOND_AGAIN' 'C:\Users\Public'
+        $record.Checks+=@($b2)
+        Require ($b2.Passed -and $b2.Host -eq $b.Host) 'Second tab changed after first tab click'
+        $record.Clicks+=@(ClickTabUp $top $b2)
+        Start-Sleep -Seconds 3
+        $b3=CheckNativeTab $window $keys $top 'SECOND_UP' 'C:\Users'
+        $record.Checks+=@($b3)
+        Require ($b3.Passed -and $b3.Host -eq $b.Host) 'Second tab Up failed'
+        $record.Clicks+=@(ClickTabUp $top $b3 2)
+        Start-Sleep -Seconds 3
+        $b4=CheckNativeTab $window $keys $top 'SECOND_BACK' 'C:\Users\Public'
+        $record.Checks+=@($b4)
+        Require ($b4.Passed -and $b4.Host -eq $b.Host) 'Second tab Back failed'
+        $record.Clicks+=@(ClickTabUp $top $b4 3)
+        Start-Sleep -Seconds 3
+        $b5=CheckNativeTab $window $keys $top 'SECOND_FORWARD' 'C:\Users'
+        $record.Checks+=@($b5)
+        Require ($b5.Passed -and $b5.Host -eq $b.Host) 'Second tab Forward failed'
+        $keys.SendKeys('^w')
+        Start-Sleep -Seconds 3
+        $a4=CheckNativeTab $window $keys $top 'CLOSE_SECOND' 'C:\Windows'
+        $record.Checks+=@($a4)
+        Require ($a4.Passed -and $a4.Host -eq $a.Host) 'First tab did not survive second tab close'
+        foreach($handle in @($b5.Host,$b5.Toolbar,$b5.Wrapper)){
+            for($i=0;$i -lt 20 -and [BandProbe]::IsWindow([IntPtr][long]$handle);$i++){Start-Sleep -Milliseconds 250}
+            $record.ClosedHandles+=@{Handle=$handle;Destroyed=(-not [BandProbe]::IsWindow([IntPtr][long]$handle))}
+        }
+        Require (@($record.ClosedHandles|Where-Object {-not $_.Destroyed}).Count -eq 0) 'Closed tab retained a host or toolbar HWND'
+        $keys.SendKeys('%{F4}')
+        foreach($handle in @($top.ToInt64(),$a4.Host,$a4.Toolbar,$a4.Wrapper)){
+            for($i=0;$i -lt 20 -and [BandProbe]::IsWindow([IntPtr][long]$handle);$i++){Start-Sleep -Milliseconds 250}
+            $record.ClosedHandles+=@{Handle=$handle;Destroyed=(-not [BandProbe]::IsWindow([IntPtr][long]$handle))}
+        }
+        Require (@($record.ClosedHandles|Where-Object {-not $_.Destroyed}).Count -eq 0) 'Closed window retained a host or toolbar HWND'
+        $record.Passed=$true
+    }catch{$record.Error=$_.Exception.Message;$record.FailureLine=$_.InvocationInfo.ScriptLineNumber}
+    Publish 'EXTENDED_TABS_RECORDED'
+}
+
 function WaitFolder($shell,[string]$path) {
     Start-Process explorer.exe ('"'+$path+'"')
     for($i=0;$i -lt 40;$i++){
@@ -1266,6 +1438,14 @@ public static class BandProbe {
     $state.NavigationTests=@($state.NavigationTests[0..($state.NavigationTests.Count-2)])
     $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
     }
+    $state.ExtendedMode=(Get-Content 'C:\OEM\extended-mode.txt' -ErrorAction SilentlyContinue)
+    if(-not $state.ExtendedMode){
+        foreach($root in $roots){
+            if(Test-Path ($root+'extended-mode.txt')){$state.ExtendedMode=(Get-Content ($root+'extended-mode.txt') -Raw).Trim();break}
+        }
+    }
+    Require ($state.ExtendedMode -in @('resize','tabs')) 'Missing extended test mode'
+    if($state.ExtendedMode -eq 'resize'){TestNativeVisibleResize $toggleWindow}else{TestNativeTabs $toggleWindow}
     $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{
