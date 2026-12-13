@@ -1185,11 +1185,11 @@ public static class BandProbe {
         Start-Sleep -Seconds 3
         Snapshot $toggleWindow ('CYCLE BASELINE '+$mode) $true
         $baseline=$state.ResizeSnapshots[-1]
-        $host=@($baseline.Children|Where-Object {$_.Class -eq 'ShellTabWindowClass' -and $_.Visible})
+        $tabHost=@($baseline.Children|Where-Object {$_.Class -eq 'ShellTabWindowClass' -and $_.Visible})
         $record=[ordered]@{Mode=$mode;Zoomed=[BandProbe]::IsZoomed($top);Passed=$false;Borrowed=$false}
         try{
-            Require ($host.Count -eq 1) 'Expected one active tab host'
-            $view=@($baseline.Children|Where-Object {$_.Class -eq 'DUIViewWndClassName' -and $_.Parent -eq $host[0].Handle -and $_.Visible})
+            Require ($tabHost.Count -eq 1) 'Expected one active tab host'
+            $view=@($baseline.Children|Where-Object {$_.Class -eq 'DUIViewWndClassName' -and $_.Parent -eq $tabHost[0].Handle -and $_.Visible})
             Require ($view.Count -eq 1) 'Expected one direct content view'
             $record.Baseline=$view[0]
             Require (@($baseline.NativeOwnedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top}).Count -eq 0) 'Toolbar visible before explicit show'
