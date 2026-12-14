@@ -1616,22 +1616,32 @@ public static class BandProbe {
             if(Test-Path ($root+'extended-mode.txt')){$state.ExtendedMode=(Get-Content ($root+'extended-mode.txt') -Raw).Trim();break}
         }
     }
-    Require ($state.ExtendedMode -in @('resize','tabs')) 'Missing extended test mode'
-    if($state.OS.Build -eq 26300){
-        # The independent 26H2 band has different ownership semantics from
-        # the 25H2 native deskband. Exercise its existing layout-specific tests.
-        if($state.ExtendedMode -eq 'resize'){
-            $w=WaitFolder $shell 'C:\Windows'
-            $top=[IntPtr][long]$w.HWND
-            [void][BandProbe]::ShowWindow($top,9)
-            Start-Sleep -Seconds 3
-            Snapshot $w '26H2 RESIZE BASELINE'
-            TestResize $w 'C:\Windows'
-            $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
-        }else{
-            TestTabs $toggleWindow
-        }
-    }elseif($state.ExtendedMode -eq 'resize'){TestNativeVisibleResize $toggleWindow}else{TestNativeTabs $toggleWindow}
+    Require ($state.ExtendedMode -eq 'position' -and $state.OS.Build -eq 26300) 'Incorrect position fixture'
+    $state.PositionValidation=[ordered]@{Passed=$false;RightAlign=$state.RightAlign;Movable=$state.Movable}
+    $w=$toggleWindow
+    $top=[IntPtr][long]$w.HWND
+    [void][BandProbe]::ShowWindow($top,9)
+    Start-Sleep -Seconds 3
+    ActivateTestExplorer $top
+    Snapshot $w 'POSITION BASELINE'
+    $layout=@($state.Snapshots[-1].AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})
+    Require ($layout.Count -eq 1) 'Expected independent toolbar for positioning'
+    CheckToolbarAlignment $layout[0] 'INITIAL POSITION'
+    if($state.ToolbarProfile -in @('mixed','dropdown')){
+        TestCustomizedDropdown $layout[0] $top
+        Require ($state.DropdownTests[0].Passed) 'Dropdown interaction failed'
+    }
+    if($state.Movable){
+        TestToolbarDrag $layout[0] $top 250
+        TestToolbarDrag $layout[0] $top 750
+        TestToolbarDrag $layout[0] $top 500 -Cancel
+        TestNarrowToolbar $w
+    }
+    TestResize $w 'POSITION'
+    Require ($state.ResizeTests[-1].Passed) 'Position resize failed'
+    $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
+    if($state.Movable){TestPositionAfterExplorerRestart}
+    $state.PositionValidation.Passed=$true
     $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{

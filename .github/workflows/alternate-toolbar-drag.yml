@@ -1,4 +1,4 @@
-name: Validate approved Classic Explorer installer on Windows 26H2
+name: Validate 26H2 toolbar alignment, drag and persistence
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - staging/26h2-toolbar-validation
+      - staging/26h2-toolbar-position-validation
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -24,175 +24,58 @@ jobs:
         include:
           - variant: candidate
             os: 26H2
+            profile: mixed
+            alignment: 1
+            movable: 1
+            dark: 0
+            dpi: 96
+            noinitial: 0
+            extended: position
+          - variant: candidate
+            os: 26H2
+            profile: mixed
+            alignment: 1
+            movable: 0
+            dark: 1
+            dpi: 96
+            noinitial: 0
+            extended: position
+          - variant: candidate
+            os: 26H2
             profile: labels
             alignment: 0
             movable: 1
             dark: 0
             dpi: 120
             noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 192
-            noinitial: 1
-            extended: resize
-          - variant: candidate
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 1
-            extended: resize
+            extended: position
           - variant: candidate
             os: 26H2
             profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: labels
-            alignment: 0
+            alignment: 1
             movable: 1
             dark: 1
-            dpi: 120
+            dpi: 144
             noinitial: 1
-            extended: resize
+            extended: position
           - variant: candidate
             os: 26H2
             profile: separator
-            alignment: 0
+            alignment: 1
             movable: 1
             dark: 0
             dpi: 192
             noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 96
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 0
-            extended: resize
-          - variant: candidate
-            os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
-            noinitial: 0
-            extended: tabs
+            extended: position
           - variant: candidate
             os: 26H2
             profile: separator
-            alignment: 0
-            movable: 1
+            alignment: 1
+            movable: 0
             dark: 1
             dpi: 192
             noinitial: 0
-            extended: resize
-          - variant: candidate
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 0
-            extended: resize
-          - variant: candidate
-            os: 26H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 192
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: separator
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 192
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 96
-            noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 120
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 120
-            noinitial: 1
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 0
-            dpi: 144
-            noinitial: 0
-            extended: tabs
-          - variant: candidate
-            os: 26H2
-            profile: dropdown
-            alignment: 0
-            movable: 1
-            dark: 1
-            dpi: 144
-            noinitial: 0
-            extended: tabs
+            extended: position
     steps:
       - uses: actions/checkout@v4
         with:
@@ -419,18 +302,21 @@ jobs:
               print('BORROWED_ROW_CYCLE_COVERAGE',sum(x['Borrowed'] for x in r['ReservedRowCycles']))
           print('EXTENDED_EVIDENCE',r.get('Extended'))
           assert r['ExtendedMode']==os.environ['EXPECTED_EXTENDED']
-          if r['ExtendedMode']=='resize':
-              records=r['ResizeTests']
-              assert len(records)==1 and records[0]['Passed'],records
-              assert [c['Mode'] for c in records[0]['Checks']]==['MAXIMIZED','RESTORED'],records
-              assert all(c['Passed'] for c in records[0]['Checks']),records
+          assert r['OS']['Build']==26300 and r['ExtendedMode']=='position'
+          pos=r['PositionValidation']
+          assert pos['Passed'] and pos['RightAlign']==bool(int(os.environ['EXPECTED_ALIGNMENT'])) and pos['Movable']==bool(int(os.environ['EXPECTED_MOVABLE'])),pos
+          assert len(r['AlignmentTests'])>=1 and all(c['Passed'] for c in r['AlignmentTests']),r['AlignmentTests']
+          assert len(r['ResizeTests'])==1 and r['ResizeTests'][0]['Passed'],r['ResizeTests']
+          if pos['Movable']:
+              assert [d['Target'] for d in r['DragTests']]==[250,750] and all(d['Passed'] and d['InputMode']=='MOUSE' for d in r['DragTests']),r['DragTests']
+              assert r['DragCancellation']['Passed'],r['DragCancellation']
+              assert r['NarrowToolbar']['Passed'],r['NarrowToolbar']
+              assert r['RestartPosition']['Passed'],r['RestartPosition']
           else:
-              records=r['TabTests']
-              assert len(records)==1 and records[0]['Passed'],records
-              assert len(records[0]['Checks'])==7 and all(c['Passed'] for c in records[0]['Checks']),records
-              assert len(records[0]['Clicks'])==2 and all(c['Mode']=='MOUSE' for c in records[0]['Clicks']),records
-              assert len(records[0]['ClosedHandles'])==7 and all(c['Destroyed'] for c in records[0]['ClosedHandles']),records
-          print('26H2_INDEPENDENT_BAND_FUNCTIONAL_PASS',r['ExtendedMode'],r['OS'])
+              assert not r['DragTests'],r['DragTests']
+          if os.environ['EXPECTED_PROFILE'] in ('mixed','dropdown'):
+              assert len(r['DropdownTests'])==1 and r['DropdownTests'][0]['Passed'],r['DropdownTests']
+          print('POSITION_VALIDATION_PASS',pos,r['AlignmentTests'],r['DragTests'])
           print('RESERVED_ROW_CYCLE_FUNCTIONAL_PASS',r['OS'],nav)
           print('BORROWED_ROW_COUNTS',[x.get('BorrowedCount',0) for x in r['LayoutObservations']])
           PY
@@ -453,7 +339,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: extended-${{ matrix.extended }}-${{ matrix.os }}-${{ matrix.profile }}-${{ matrix.dpi }}-${{ matrix.noinitial }}-${{ matrix.dark }}-evidence
+          name: position-${{ matrix.os }}-${{ matrix.profile }}-${{ matrix.dpi }}-${{ matrix.alignment }}-${{ matrix.movable }}-${{ matrix.dark }}-evidence
           path: ${{ runner.temp }}/issue2365/evidence
           retention-days: 7
           if-no-files-found: warn
