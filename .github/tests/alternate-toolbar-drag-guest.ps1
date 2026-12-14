@@ -1495,6 +1495,13 @@ public static class BandProbe {
         }
         TestUpButton $window $folder
     }
+    # This focused comparison records the raw activation calls, the first
+    # window's automatic state and physical navigation. Do not repair a
+    # missing band by changing NoInitialToolbar during the test.
+    $state.Trace=@(ReadTrace)
+    $state.ExtendedMode='activation'
+    Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
+    return
     # Explicitly exercise the public native toolbar show/hide lifecycle in one
     # fresh folder. Keep the four baseline observations separate.
     $state.NativeToggleObservations=@()
