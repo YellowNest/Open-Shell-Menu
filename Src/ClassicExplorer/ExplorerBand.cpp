@@ -2380,8 +2380,24 @@ static bool Is25H2TabRebar( HWND rebar, HWND top )
 	return getVersion && getVersion(&version)==0 && version.dwBuildNumber==26200;
 }
 
+// Diagnostic branch only: record local callback delivery, not paths or user data.
+static void TraceActivationCallback( const char *event, HWND window, int value )
+{
+	wchar_t path[MAX_PATH]={};
+	DWORD n=GetTempPathW(_countof(path),path);
+	if (!n || n>=_countof(path) || wcscat_s(path,L"OpenShell-ExplorerBand-2365.log")) return;
+	HANDLE file=CreateFileW(path,FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+	if (file==INVALID_HANDLE_VALUE) return;
+	char line[256];
+	int len=sprintf_s(line,"pid=%lu tid=%lu callback=%s hwnd=%p value=%d\r\n",GetCurrentProcessId(),GetCurrentThreadId(),event,window,value);
+	DWORD written=0;
+	if (len>0) WriteFile(file,line,(DWORD)len,&written,NULL);
+	CloseHandle(file);
+}
+
 STDMETHODIMP CExplorerBand::ShowDW( BOOL fShow )
 {
+	TraceActivationCallback("Band.ShowDW",m_TopWindow,fShow?1:0);
 	if (!fShow && m_NativeVisibilityToolbar)
 	{
 		m_NativeShowRequested=false;
@@ -2809,6 +2825,7 @@ void CExplorerBand::DetachRebarSubclasses( void )
 // IObjectWithSite
 STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 {
+	TraceActivationCallback("Band.SetSite",m_TopWindow,pUnkSite?1:0);
 	IObjectWithSiteImpl<CExplorerBand>::SetSite(pUnkSite);
 
 	// Detach callbacks while their handles and owning object are still valid.
@@ -2840,6 +2857,7 @@ STDMETHODIMP CExplorerBand::SetSite( IUnknown* pUnkSite )
 			return E_FAIL;
 
 		m_TopWindow=GetAncestor(hWndParent,GA_ROOT);
+		TraceActivationCallback("Band.SiteParent",m_TopWindow,1);
 		if (!GetProp(m_TopWindow,g_LoadedSettingsAtom))
 		{
 			SetProp(m_TopWindow,g_LoadedSettingsAtom,(HANDLE)1);

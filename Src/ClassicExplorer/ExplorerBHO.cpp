@@ -1536,13 +1536,32 @@ static HWND FindLegacyAddressRebar( HWND top, HWND host )
 }
 
 // Reserve one toolbar row only after the tab host is laid out.
+// Diagnostic branch only: record local callback delivery, not paths or user data.
+static void TraceActivationCallback( const char *event, HWND window, int value )
+{
+	wchar_t path[MAX_PATH]={};
+	DWORD n=GetTempPathW(_countof(path),path);
+	if (!n || n>=_countof(path) || wcscat_s(path,L"OpenShell-ExplorerBand-2365.log")) return;
+	HANDLE file=CreateFileW(path,FILE_APPEND_DATA,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,NULL,OPEN_ALWAYS,FILE_ATTRIBUTE_NORMAL,NULL);
+	if (file==INVALID_HANDLE_VALUE) return;
+	char line[256];
+	int len=sprintf_s(line,"pid=%lu tid=%lu callback=%s hwnd=%p value=%d\r\n",GetCurrentProcessId(),GetCurrentThreadId(),event,window,value);
+	DWORD written=0;
+	if (len>0) WriteFile(file,line,(DWORD)len,&written,NULL);
+	CloseHandle(file);
+}
+
 void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 {
+	TraceActivationCallback("BHO.Probe",m_TopWindow,GetSettingBool(L"NoInitialToolbar")?1:0);
 	if (m_bProbedAlternateBand || !pView || !m_TopWindow || !m_pBrowser || !m_pWebBrowser)
 		return;
 	// Respect the existing opt-out from automatic toolbar activation.
 	if (GetSettingBool(L"NoInitialToolbar"))
+	{
+		TraceActivationCallback("BHO.OptOut",m_TopWindow,1);
 		return;
+	}
 
 	HWND view=NULL;
 	HRESULT hr=pView->GetWindow(&view);
@@ -1569,6 +1588,7 @@ void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 			return;
 	}
 
+	TraceActivationCallback("BHO.AlternateHost",host,1);
 	m_bProbedAlternateBand=true;
 	m_AlternateHost=host;
 	if (!SetWindowSubclass(host,AlternateHostProc,(UINT_PTR)this,0))

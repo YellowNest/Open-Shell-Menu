@@ -1449,6 +1449,7 @@ public static class BandProbe {
     }
     Publish 'OPENING_EXPLORER'
     $shell=New-Object -ComObject Shell.Application
+    $state.CallbackEvidence=@()
     foreach($folder in @('C:\Windows','C:\Users')){
         $window=WaitFolder $shell $folder
         Start-Sleep -Seconds 12
@@ -1458,6 +1459,7 @@ public static class BandProbe {
         Require (-not [BandProbe]::IsZoomed($top)) 'Cannot restore Explorer before baseline snapshot'
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
+        $beforeCallbacks=@(ReadTrace)
         $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}
         try{
             $result=$window.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
@@ -1471,6 +1473,11 @@ public static class BandProbe {
         Start-Sleep -Seconds 12
         Snapshot $window ($folder+': after explicit ShowBrowserBar')
         Publish 'AFTER_EXPLICIT_ACTIVATION'
+        $afterCallbacks=@(ReadTrace)
+        $delta=@()
+        if($afterCallbacks.Count -gt $beforeCallbacks.Count){$delta=@($afterCallbacks[$beforeCallbacks.Count..($afterCallbacks.Count-1)])}
+        $state.CallbackEvidence+=@{Folder=$folder;BeforeCount=$beforeCallbacks.Count;AfterCount=$afterCallbacks.Count;NewCallbacks=$delta}
+        Publish 'CALLBACK_EVIDENCE_RECORDED'
         $sample=$state.Snapshots[-1]
         $visible=@($sample.ConfirmedToolbars|Where-Object {$_.Visible -and $_.Right -gt $_.Left -and $_.Bottom -gt $_.Top})
         $independent=@($sample.AlternateLayout|Where-Object {$_.FitsHost -and $_.SeparateFromContent})

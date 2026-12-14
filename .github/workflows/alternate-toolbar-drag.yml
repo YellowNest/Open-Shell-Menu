@@ -1,4 +1,4 @@
-name: Compare explicit activation with PR control on 26H2
+name: Trace 26H2 explicit activation callback delivery
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - staging/26h2-explicit-activation-comparison
+      - research/26h2-activation-callback-evidence
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -15,25 +15,24 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-pr-control:
+  build-diagnostic:
     runs-on: windows-2022
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: 7f3bea27eb782e8f81d5768ebc47eef2db66f354
       - name: Verify clean production tree
         shell: bash
         run: |
-          test "$(git rev-parse HEAD)" = "7f3bea27eb782e8f81d5768ebc47eef2db66f354"
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - name: Prepare build version
         shell: pwsh
         run: |
           $tag = git describe --tags --abbrev=0
           if ($tag -notmatch '^v[0-9]+[.][0-9]+[.][0-9]+$') { throw "Invalid release tag: $tag" }
           $v = [version]$tag.Substring(1)
-          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-toolbarcontrol" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CS_VERSION=$($v.Major).$($v.Minor).$($v.Build + 1)-toolbarcallbacks" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Build binaries
         shell: cmd
         run: Src\Setup\BuildBinaries.bat
@@ -54,7 +53,7 @@ jobs:
           (git rev-parse HEAD) | Set-Content (Join-Path $dir 'source.sha') -Encoding ascii
       - uses: actions/upload-artifact@v7
         with:
-          name: toolbar-pr-control-setup
+          name: toolbar-callback-setup
           path: |
             Src/Setup/Final/OpenShellSetup*.exe
             Src/Setup/Final/installer.sha256
@@ -62,50 +61,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   candidate-win11:
-    needs: build-pr-control
+    needs: build-diagnostic
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
         include:
-          - variant: control
-            os: 26H2
-            profile: mixed
-            alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 96
-            noinitial: 1
-            extended: activation
-          - variant: control
-            os: 26H2
-            profile: labels
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 120
-            noinitial: 1
-            extended: activation
-          - variant: control
-            os: 26H2
-            profile: dropdown
-            alignment: 0
-            movable: 0
-            dark: 0
-            dpi: 144
-            noinitial: 1
-            extended: activation
-          - variant: control
-            os: 26H2
-            profile: separator
-            alignment: 0
-            movable: 0
-            dark: 1
-            dpi: 192
-            noinitial: 1
-            extended: activation
-          - variant: control
+          - variant: diagnostic
             os: 26H2
             profile: mixed
             alignment: 0
@@ -114,7 +77,7 @@ jobs:
             dpi: 96
             noinitial: 0
             extended: activation
-          - variant: candidate
+          - variant: diagnostic
             os: 26H2
             profile: mixed
             alignment: 0
@@ -123,7 +86,25 @@ jobs:
             dpi: 96
             noinitial: 1
             extended: activation
-          - variant: candidate
+          - variant: diagnostic
+            os: 26H2
+            profile: mixed
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 96
+            noinitial: 1
+            extended: activation
+          - variant: diagnostic
+            os: 26H2
+            profile: labels
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 120
+            noinitial: 0
+            extended: activation
+          - variant: diagnostic
             os: 26H2
             profile: labels
             alignment: 0
@@ -132,7 +113,16 @@ jobs:
             dpi: 120
             noinitial: 1
             extended: activation
-          - variant: candidate
+          - variant: diagnostic
+            os: 26H2
+            profile: dropdown
+            alignment: 0
+            movable: 0
+            dark: 0
+            dpi: 144
+            noinitial: 0
+            extended: activation
+          - variant: diagnostic
             os: 26H2
             profile: dropdown
             alignment: 0
@@ -141,7 +131,16 @@ jobs:
             dpi: 144
             noinitial: 1
             extended: activation
-          - variant: candidate
+          - variant: diagnostic
+            os: 26H2
+            profile: separator
+            alignment: 0
+            movable: 0
+            dark: 1
+            dpi: 192
+            noinitial: 0
+            extended: activation
+          - variant: diagnostic
             os: 26H2
             profile: separator
             alignment: 0
@@ -150,14 +149,14 @@ jobs:
             dpi: 192
             noinitial: 1
             extended: activation
-          - variant: candidate
+          - variant: diagnostic
             os: 26H2
-            profile: mixed
+            profile: separator
             alignment: 0
             movable: 0
             dark: 0
-            dpi: 96
-            noinitial: 0
+            dpi: 192
+            noinitial: 1
             extended: activation
     steps:
       - uses: actions/checkout@v4
@@ -174,26 +173,9 @@ jobs:
           cp .github/tests/alternate-toolbar-drag-guest.ps1 "$ROOT/oem/issue2365-guest.ps1"
           export GUEST_SCRIPT="$ROOT/oem/issue2365-guest.ps1"
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
-      - name: Verify approved source and artifact identity
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git diff --exit-code d3f3915847876be79bca0e696ac58ad554d47714 HEAD -- Src/
-          gh api repos/YellowNest/Open-Shell-Menu/actions/artifacts/16704677001 --jq '.workflow_run.head_sha + " " + .digest + " " + (.expired|tostring)' | grep -Fx 'd3f3915847876be79bca0e696ac58ad554d47714 sha256:f6fbd4fe690e1714798d74fe64b9d3cfd99fd3954bdbd4263c106dfc95f0ecbd false'
       - uses: actions/download-artifact@v8
-        if: matrix.variant == 'candidate'
         with:
-          name: toolbar-candidate-setup
-          repository: YellowNest/Open-Shell-Menu
-          run-id: 49181462474
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/issue2365/shared
-      - uses: actions/download-artifact@v8
-        if: matrix.variant == 'control'
-        with:
-          name: toolbar-pr-control-setup
+          name: toolbar-callback-setup
           path: ${{ runner.temp }}/issue2365/shared
       - name: Run layout observation without assuming a specific toolbar host
         shell: bash
@@ -216,12 +198,7 @@ jobs:
           mv "${installers[0]}" "$ROOT/shared/setup.exe"
           test "$(head -c 2 "$ROOT/shared/setup.exe")" = MZ
           actual="$(sha256sum "$ROOT/shared/setup.exe" | awk '{print $1}')"
-          if [[ "$EXPECTED_VARIANT" == "candidate" ]]; then
-            source_sha=d3f3915847876be79bca0e696ac58ad554d47714
-          else
-            source_sha=7f3bea27eb782e8f81d5768ebc47eef2db66f354
-          fi
-          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$source_sha"
+          test "$(tr -d '\r\n' < "$ROOT/shared/source.sha")" = "$GITHUB_SHA"
           expected="$(tr -d '\r\n' < "$ROOT/shared/installer.sha256")"
           test "$actual" = "$expected"
           printf '%s\n' "$EXPECTED_VARIANT" > "$ROOT/shared/variant.txt"
@@ -350,6 +327,7 @@ jobs:
           print('ACTIVATION_LAYOUTS',r.get('LayoutObservations'))
           print('ACTIVATION_DELAYED',[(x['Folder'],x['WaitSeconds'],len(x['Snapshot']['ConfirmedToolbars'])) for x in r.get('DelayedLayoutObservations',[])])
           print('ACTIVATION_TRACE',r.get('Trace'))
+          print('CALLBACKS_PER_REQUEST',r.get('CallbackEvidence'))
           print('ACTIVATION_NAVIGATION',r.get('NavigationTests'))
           assert r.get('Terminal') is True and r.get('Stage')=='LAYOUT_OBSERVATION_COMPLETE',r.get('Failure')
           assert r['OS']['Build']==26300 and r['OS']['UBR']==9457 and r['OS']['DisplayVersion']=='26H2',r['OS']
@@ -357,6 +335,7 @@ jobs:
           assert r['SessionDPI']==int(os.environ['EXPECTED_DPI'])
           assert r['RegisteredBand'] and r['RegisteredBHO']
           assert len(r['Snapshots'])==4 and len(r['Calls'])==2
+          assert len(r['CallbackEvidence'])==2 and any('callback=BHO.Probe' in l for l in r['Trace']), 'Diagnostic trace missing'
           assert r['InstallerSHA256']==Path(sys.argv[1]).with_name('installer.sha256').read_text().strip()
           before=r['Snapshots'][0]
           if r['NoInitialToolbar']:
