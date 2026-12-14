@@ -1617,7 +1617,21 @@ public static class BandProbe {
         }
     }
     Require ($state.ExtendedMode -in @('resize','tabs')) 'Missing extended test mode'
-    if($state.ExtendedMode -eq 'resize'){TestNativeVisibleResize $toggleWindow}else{TestNativeTabs $toggleWindow}
+    if($state.OS.Build -eq 26300){
+        # The independent 26H2 band has different ownership semantics from
+        # the 25H2 native deskband. Exercise its existing layout-specific tests.
+        if($state.ExtendedMode -eq 'resize'){
+            $w=WaitFolder $shell 'C:\Windows'
+            $top=[IntPtr][long]$w.HWND
+            [void][BandProbe]::ShowWindow($top,9)
+            Start-Sleep -Seconds 3
+            Snapshot $w '26H2 RESIZE BASELINE'
+            TestResize $w 'C:\Windows'
+            $state.Snapshots=@($state.Snapshots[0..($state.Snapshots.Count-2)])
+        }else{
+            TestTabs $toggleWindow
+        }
+    }elseif($state.ExtendedMode -eq 'resize'){TestNativeVisibleResize $toggleWindow}else{TestNativeTabs $toggleWindow}
     $state.Trace=@(ReadTrace)
     Publish 'LAYOUT_OBSERVATION_COMPLETE' $true
 }catch{
