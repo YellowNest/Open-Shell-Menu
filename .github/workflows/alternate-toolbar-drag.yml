@@ -1,4 +1,4 @@
-name: Build and verify isolated Classic Explorer production candidate
+name: Validate alternate toolbar initialization retry
 
 permissions:
   contents: read
@@ -7,7 +7,7 @@ permissions:
 on:
   push:
     branches:
-      - staging/25h2-toolbar-candidate
+      - research/alternate-toolbar-init-retry
     paths:
       - '.github/workflows/alternate-toolbar-drag.yml'
       - '.github/tests/alternate-toolbar-drag-guest.ps1'
@@ -25,7 +25,7 @@ jobs:
       - name: Verify clean production tree
         shell: bash
         run: |
-          git diff --exit-code 6c6713a4a040a3389499f259edcd17e45d89eaae HEAD -- Src/
+          git diff --exit-code d3f3915847876be79bca0e696ac58ad554d47714 HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBHO.cpp' && test "$(git rev-parse HEAD:Src/ClassicExplorer/ExplorerBHO.cpp)" = bf381d38a4387dff73bb5ac84f2869ee0de22996
       - name: Prepare build version
         shell: pwsh
         run: |
@@ -256,7 +256,7 @@ jobs:
           pwsh -NoProfile -NonInteractive -Command '$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile($env:GUEST_SCRIPT,[ref]$t,[ref]$e);if($e.Count){$e|ForEach-Object {Write-Error $_.Message};exit 2}'
       - name: Verify isolated production tree
         shell: bash
-        run: git diff --exit-code 6c6713a4a040a3389499f259edcd17e45d89eaae HEAD -- Src/
+        run: git diff --exit-code d3f3915847876be79bca0e696ac58ad554d47714 HEAD -- Src/ ':(exclude)Src/ClassicExplorer/ExplorerBHO.cpp' && test "$(git rev-parse HEAD:Src/ClassicExplorer/ExplorerBHO.cpp)" = bf381d38a4387dff73bb5ac84f2869ee0de22996
       - uses: actions/download-artifact@v8
         with:
           name: toolbar-candidate-setup
