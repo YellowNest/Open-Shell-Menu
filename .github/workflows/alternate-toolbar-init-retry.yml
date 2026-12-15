@@ -1,0 +1,25 @@
+name: Verify alternate toolbar initialization failure recovery
+
+on:
+  push:
+    branches:
+      - research/alternate-toolbar-init-retry
+    paths:
+      - '.github/tests/alternate-toolbar-init-retry.py'
+      - '.github/workflows/alternate-toolbar-init-retry.yml'
+      - 'Src/ClassicExplorer/ExplorerBHO.cpp'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  failure-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reproduce baseline defects and verify corrected control flow
+        run: python3 .github/tests/alternate-toolbar-init-retry.py
