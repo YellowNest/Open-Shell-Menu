@@ -1574,12 +1574,16 @@ void CExplorerBHO::ProbeAlternateBand( IShellView *pView )
 	if (!SetWindowSubclass(host,AlternateHostProc,(UINT_PTR)this,0))
 	{
 		m_AlternateHost=NULL;
+		m_bProbedAlternateBand=false;
 		return;
 	}
 	// The initial document event occurs before ShellTabWindowClass has a size.
 	m_AlternateTicks=0;
 	if (!SetTimer(host,(UINT_PTR)this,250,NULL))
+	{
 		ClearAlternateBand();
+		m_bProbedAlternateBand=false;
+	}
 }
 
 // The alternate band owns its row; the native rebar cannot paint its divider.
@@ -1993,8 +1997,14 @@ LRESULT CALLBACK CExplorerBHO::AlternateHostProc( HWND hWnd, UINT uMsg, WPARAM w
 	{
 		// Keep observing the tab host after initial activation. Explorer
 		// may reset its content rectangle asynchronously after WM_SIZE.
-		if (!pThis->LayoutAlternateBand() && !pThis->m_AlternateBand && ++pThis->m_AlternateTicks>=40)
-			KillTimer(hWnd,uIdSubclass);
+		if (!pThis->LayoutAlternateBand() && pThis->m_AlternateHost==hWnd &&
+			!pThis->m_AlternateBand && ++pThis->m_AlternateTicks>=40)
+		{
+			// No band was created. Release the host and allow a later document
+			// event to retry; do not retry an intentional native-band handoff.
+			pThis->ClearAlternateBand();
+			pThis->m_bProbedAlternateBand=false;
+		}
 		return 0;
 	}
 	if (uMsg==WM_NCDESTROY)
