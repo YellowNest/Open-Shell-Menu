@@ -1457,10 +1457,15 @@ public static class BandProbe {
         [void][BandProbe]::ShowWindow($top,9)
         Start-Sleep -Seconds 2
         Require (-not [BandProbe]::IsZoomed($top)) 'Cannot restore Explorer before baseline snapshot'
+        # Isolate foreground ownership as a variable before invoking the shell API.
+        # Do not toggle NoInitialToolbar or substitute a synthetic toolbar.
+        ActivateTestExplorer $top
         Snapshot $window ($folder+': before explicit ShowBrowserBar')
         Publish 'BEFORE_EXPLICIT_ACTIVATION'
         $beforeCallbacks=@(ReadTrace)
-        $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace'}
+        $foreground=[BandProbe]::GetForegroundWindow()
+        Require ($foreground -eq $top) 'Explorer lost foreground before explicit ShowBrowserBar'
+        $call=[ordered]@{Folder=$folder;Succeeded=$false;HResultSource='Automation exception only; native BHO HRESULT in trace';ExplorerRoot=$top.ToInt64();ForegroundBefore=$foreground.ToInt64()}
         try{
             $result=$window.ShowBrowserBar('{553891B7-A0D5-4526-BE18-D3CE461D6310}',$true,$null)
             $call.Succeeded=$true
@@ -1468,6 +1473,7 @@ public static class BandProbe {
             $call.Error=$_.Exception.Message
             $call.HResult=('{0:X8}' -f $_.Exception.HResult)
         }
+        $call.ForegroundAfter=[BandProbe]::GetForegroundWindow().ToInt64()
         $state.Calls+=@($call)
         Publish 'EXPLICIT_ACTIVATION_RETURNED'
         Start-Sleep -Seconds 12
